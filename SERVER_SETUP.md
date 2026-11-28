@@ -1,6 +1,101 @@
 # Emerald Server setup
 
-Emerald Server stores one shared vault as ordinary files in a folder you choose. Install the server package on a computer with persistent storage. Install Emerald Client on each device that will edit the vault.
+Emerald Server stores your vaults as ordinary files in a folder you choose. Install the server package on a computer with persistent storage. Install Emerald Client on each device that will edit the vault.
+
+## Install from a terminal (headless servers, SSH)
+
+No desktop needed: these commands download the latest server package from GitHub, check it against the published `SHA256SUMS`, and install it. Then continue with [step 1](#1-choose-a-server-folder-and-make-a-token) to make a token and start the server.
+
+### Linux (Debian, Ubuntu and derivatives, x86-64)
+
+```sh
+cd "$(mktemp -d)"
+base=https://github.com/Galitube-Developement/Emerald/releases/latest/download
+f=Emerald-Server_Linux_x64.deb
+curl -fL -O "$base/$f" -O "$base/SHA256SUMS"
+grep " $f\$" SHA256SUMS | sha256sum -c -
+sudo apt-get install -y "./$f"
+emerald-server --help
+```
+
+The executable is installed as `/usr/bin/emerald-server`. Update later by running the same commands again.
+
+### Linux (other x86-64 distributions)
+
+The Debian package holds a single self-contained executable, so you can unpack it anywhere. This needs `ar` (from binutils) and `zstd` or `xz`, and glibc 2.35 or newer (the package is built on Ubuntu 22.04):
+
+```sh
+cd "$(mktemp -d)"
+base=https://github.com/Galitube-Developement/Emerald/releases/latest/download
+f=Emerald-Server_Linux_x64.deb
+curl -fL -O "$base/$f" -O "$base/SHA256SUMS"
+grep " $f\$" SHA256SUMS | sha256sum -c -
+ar x "$f"
+tar -xf data.tar.*
+sudo install -m 755 usr/bin/emerald-server /usr/local/bin/emerald-server
+emerald-server --help
+```
+
+On other CPUs or musl-based systems (such as Alpine or a Raspberry Pi), build it from source with stable Rust instead. This also compiles the desktop client's libraries, so it takes several minutes:
+
+```sh
+cargo install --locked --git https://github.com/Galitube-Developement/Emerald --bin emerald-server
+```
+
+### macOS (Apple Silicon and Intel)
+
+Run this over SSH or in Terminal. It picks the right package for the Mac's processor and installs `/usr/local/bin/emerald-server`:
+
+```sh
+cd "$(mktemp -d)"
+base=https://github.com/Galitube-Developement/Emerald/releases/latest/download
+case "$(uname -m)" in arm64) f=Emerald-Server_macOS_Arm64.dmg ;; *) f=Emerald-Server_macOS_Intel_x64.dmg ;; esac
+curl -fL -O "$base/$f" -O "$base/SHA256SUMS"
+grep " $f\$" SHA256SUMS | shasum -a 256 -c -
+hdiutil attach -nobrowse -quiet -mountpoint ./dmg "$f"
+sudo installer -pkg "./dmg/Emerald Server.pkg" -target /
+hdiutil detach -quiet ./dmg
+emerald-server --help
+```
+
+### Windows (including Server Core)
+
+In an elevated PowerShell (Run as administrator). Works in Windows PowerShell 5.1 and PowerShell 7:
+
+```powershell
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Set-Location (New-Item -ItemType Directory -Force "$env:TEMP\emerald-server")
+$base = "https://github.com/Galitube-Developement/Emerald/releases/latest/download"
+$f = "Emerald-Server_Windows_x64.msi"
+Invoke-WebRequest "$base/$f" -OutFile $f
+Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
+$expected = ((Select-String -Path SHA256SUMS -Pattern $f -SimpleMatch).Line -split '\s+')[0]
+if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch: do not install $f" }
+Start-Process msiexec.exe -ArgumentList "/i", $f, "/qn", "/norestart" -Wait
+& "$env:ProgramFiles\Emerald Server\emerald-server.exe" --help
+```
+
+### Try it from your own computer over SSH
+
+The server only listens on `127.0.0.1:7878`. Before setting up HTTPS (see [step 3](#3-connect-over-a-network)), you can reach it through an SSH tunnel. Start the server on the headless machine, then on your own computer run:
+
+```sh
+ssh -N -L 7878:127.0.0.1:7878 user@server
+```
+
+While the tunnel is open, connect Emerald Client on that computer to `http://127.0.0.1:7878`.
+
+On a headless Linux server, [run it unattended with systemd](#run-the-server-unattended-linux-systemd) so it keeps running after you log out.
+
+### Uninstall
+
+- Debian/Ubuntu: `sudo apt-get remove emerald-server`
+- Other Linux: `sudo rm /usr/local/bin/emerald-server`
+- macOS: `sudo rm /usr/local/bin/emerald-server && sudo pkgutil --forget dev.emerald.server`
+- Windows: `Get-Package "Emerald Server" | Uninstall-Package`, or **Settings › Apps**
+
+Uninstalling leaves your vault folder and its notes in place.
 
 ## 1. Choose a server folder and make a token
 
@@ -18,13 +113,13 @@ mkdir -p "$HOME/EmeraldVault"
 Install the Emerald Server Debian package, then start the server:
 
 ```sh
-sudo dpkg -i ./emerald-server-amd64.deb
+sudo apt-get install ./Emerald-Server_Linux_x64.deb
 emerald-server --folder "$HOME/EmeraldVault"
 ```
 
 ### macOS
 
-Open `emerald-server.dmg`, then run the included `Emerald Server.pkg`. In Terminal:
+Open `Emerald-Server_macOS_Arm64.dmg` (or `Emerald-Server_macOS_Intel_x64.dmg` on an Intel Mac), then run the included `Emerald Server.pkg`. In Terminal:
 
 ```sh
 export EMERALD_TOKEN="$(openssl rand -hex 32)"
@@ -36,13 +131,13 @@ The package installs the executable under `/usr/local/bin`.
 
 ### Windows
 
-Install `emerald-server.msi`. In PowerShell, create and retain a random token in the current session:
+Install `Emerald-Server_Windows_x64.msi`. In PowerShell, create and retain a random token in the current session:
 
 ```powershell
 $bytes = New-Object byte[] 32
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 $rng.GetBytes($bytes)
-$env:EMERALD_TOKEN = [Convert]::ToHexString($bytes).ToLower()
+$env:EMERALD_TOKEN = -join ($bytes | ForEach-Object { $_.ToString("x2") })
 $rng.Dispose()
 New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\EmeraldVault"
 ```

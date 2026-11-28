@@ -29,7 +29,6 @@ Use an HTTP client that can read the token from the environment without displayi
 | Create | `PUT /file?name=<path>&base=` | Send the complete Markdown as the raw request body. Include the empty base parameter. |
 | Update | `PUT /file?name=<path>&base=<hash>` | Send the full revised note using the SHA-256 of the exact bytes read before editing. |
 | Delete | `DELETE /file?name=<path>&base=<hash>` | Use the hash of the version selected for removal. |
-
 | List vaults | `GET /vaults` | JSON array of named vault names (Emerald Server 2.1+). |
 | Create vault | `PUT /vaults/<name>` | Creates an empty named vault. Succeeds if it already exists. |
 
