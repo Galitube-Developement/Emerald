@@ -11,12 +11,15 @@ pub struct Connection {
     pub vault: Option<String>,
 }
 fn config_file(v: &Vault) -> Result<PathBuf> {
+    config_for(&v.root)
+}
+fn config_for(root: &Path) -> Result<PathBuf> {
     Ok(dirs::config_dir()
         .ok_or_else(|| anyhow!("Missing configuration directory"))?
         .join("Emerald")
         .join(format!(
             "{}.json",
-            digest(v.root.to_string_lossy().as_bytes())
+            digest(root.to_string_lossy().as_bytes())
         )))
 }
 fn server_url(server: &str) -> Result<reqwest::Url> {
@@ -162,7 +165,11 @@ pub fn current(v: &Vault) -> Option<(String, Option<String>, bool)> {
 }
 /// Forget the saved connection for this vault. Environment variables are left alone.
 pub fn disconnect(v: &Vault) -> Result<()> {
-    match fs::remove_file(config_file(v)?) {
+    forget(&v.root)
+}
+/// Forget the saved connection of a vault folder, for example after deleting the folder.
+pub fn forget(root: &Path) -> Result<()> {
+    match fs::remove_file(config_for(root)?) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
         _ => Ok(()),
     }
@@ -287,7 +294,7 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
 }
 /// Wait until the server vault changes, for at most about 25 seconds. Returns the vault's
 /// change token, which differs from `after` when something changed, or `None` when the
-/// server is older than 2.1.3 and can't tell (the client then just syncs every few seconds).
+/// server is older than 2.2 and can't tell (the client then just syncs every few seconds).
 pub fn wait_for_change(c: &Connection, after: &str) -> Result<Option<String>> {
     let url = vault_url(&c.server, c.vault.as_deref())?.join("changes")?;
     let r = Client::builder()

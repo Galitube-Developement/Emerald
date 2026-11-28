@@ -36,16 +36,21 @@ struct Args {
     verbose: bool,
 }
 
+/// The vault made on first launch: Documents/Emerald.
+fn default_vault() -> PathBuf {
+    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Emerald")
+}
+/// The vault to open at start: the one used last that still exists, else the default. Opening
+/// the default every time used to put it back in the list after the user removed it.
+fn startup_vault() -> PathBuf {
+    let prefs: Prefs = load_json(prefs_file());
+    prefs.recent.into_iter().find(|p| p.is_dir()).unwrap_or_else(default_vault)
+}
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
     let verbose = args.verbose;
     let first_run = args.vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
-    let path = args.vault.unwrap_or_else(|| {
-        dirs::document_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_default()
-            .join("Emerald")
-    });
+    let path = args.vault.unwrap_or_else(startup_vault);
     let viewport = egui::ViewportBuilder::default().with_inner_size([1060., 720.]);
     // On macOS, the Dock icon comes from the app bundle's AppIcon.icns. Setting a
     // runtime window icon here overrides it with the generic window PNG in the Dock.
@@ -385,6 +390,18 @@ fn ago(t: Instant) -> String {
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
+/// Without Windows' `\\?\` prefix, which canonical paths carry and the Recycle Bin rejects.
+fn plain_path(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => path.to_owned(),
+    }
+}
+/// A folder's own name, for messages.
+fn leaf_of(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
 fn reveal(path: &Path) {
     let dir = if path.is_dir() { path.to_path_buf() } else { path.parent().map(Path::to_path_buf).unwrap_or_default() };
     let opener = if cfg!(windows) {
@@ -400,6 +417,52 @@ fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_prefix_is_dropped_for_the_trash() {
+        assert_eq!(plain_path(Path::new(r"\\?\C:\Users\me\Emerald")), PathBuf::from(r"C:\Users\me\Emerald"));
+        assert_eq!(plain_path(Path::new(r"\\?\UNC\host\share")), PathBuf::from(r"\\?\UNC\host\share"));
+        assert_eq!(plain_path(Path::new("/home/me/Emerald")), PathBuf::from("/home/me/Emerald"));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn removed_vaults_stay_removed_and_can_be_deleted() {
+        // Point every per-user folder at a scratch directory.
+        let home = tempfile::tempdir().unwrap();
+        for (k, d) in [("HOME", ""), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_DOCUMENTS_DIR", "Documents")] {
+            std::env::set_var(k, home.path().join(d));
+        }
+        let mk = |n: &str| {
+            let p = home.path().join(n);
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("Note.md"), n).unwrap();
+            fs::canonicalize(p).unwrap()
+        };
+        let (a, b, c) = (mk("A"), mk("B"), mk("C"));
+        Notebook::new(a.clone()).unwrap();
+        Notebook::new(c.clone()).unwrap();
+        let mut nb = Notebook::new(b.clone()).unwrap();
+        assert_eq!(nb.prefs.recent, vec![b.clone(), c.clone(), a.clone()]);
+
+        // Removing from the list keeps the folder, and a restart doesn't bring it back.
+        nb.drop_vault(&a, None).unwrap();
+        assert!(a.join("Note.md").exists());
+        assert_eq!(startup_vault(), b);
+        let nb2 = Notebook::new(startup_vault()).unwrap();
+        assert_eq!(nb2.prefs.recent, vec![b.clone(), c.clone()]);
+
+        // Deleting the open vault switches to another one first.
+        nb.drop_vault(&b, Some(true)).unwrap();
+        assert!(!b.exists());
+        assert_eq!(nb.vault.root, c);
+        assert_eq!(startup_vault(), c);
+
+        // The last vault goes to the trash; Emerald falls back to a fresh default vault.
+        nb.drop_vault(&c, Some(false)).unwrap();
+        assert!(!c.exists());
+        assert!(fs::read_dir(home.path().join("data/Trash/files")).unwrap().count() == 1);
+        assert_eq!(nb.vault.root, fs::canonicalize(default_vault()).unwrap());
+        assert!(!nb.prefs.recent.contains(&c));
+    }
     #[test]
     fn picker_opens_after_double_bracket() {
         assert_eq!(pick_at("hi [[", 5), Some((5, 5, String::new())));
@@ -575,6 +638,20 @@ struct VaultSetup {
     /// Opened from the first-launch welcome window.
     from_welcome: bool,
 }
+/// The "Remove vault" dialog.
+struct RemoveVault {
+    path: PathBuf,
+    name: String,
+    notes: usize,
+    /// The server and server vault it syncs with, if any.
+    synced: Option<String>,
+    /// The second step, deleting the folder, is showing.
+    delete: bool,
+    typed: String,
+    error: Option<String>,
+    /// Moving to the trash failed, so offer to delete for good.
+    permanent: bool,
+}
 /// A connection test's message, and the server's named vaults when it lists them.
 type TestResult = (String, Option<Vec<String>>);
 #[derive(PartialEq)]
@@ -737,6 +814,7 @@ struct Notebook {
     remote_rx: Option<mpsc::Receiver<()>>,
     /// Keeps the listener thread alive; it stops when this notebook is dropped.
     alive: std::sync::Arc<()>,
+    remove_vault: Option<RemoveVault>,
     // updates
     update_check: Option<mpsc::Receiver<Result<Option<update::Release>>>>,
     /// The running check was started from Settings, so "up to date" is worth saying.
@@ -836,6 +914,7 @@ impl Notebook {
             skipped: Vec::new(),
             remote_rx: None,
             alive: Default::default(),
+            remove_vault: None,
             update_check: None,
             update_manual: false,
             last_update_check: None,
@@ -2438,6 +2517,7 @@ impl eframe::App for Notebook {
         self.undo_toast(ctx, &mut result);
         self.vault_window(ctx);
         self.update_window(ctx);
+        self.remove_vault_window(ctx);
         self.welcome_window(ctx);
         self.setup_window(ctx);
         self.tour_window(ctx, &mut result);
@@ -3552,6 +3632,9 @@ impl Notebook {
             if ui.button("Trash…").clicked() {
                 self.trash = true;
             }
+            if ui.button("Remove or delete…").on_hover_text("Remove this vault from Emerald, or delete it from this computer").clicked() {
+                self.ask_remove_vault(self.vault.root.clone());
+            }
         });
         ui.add_space(10.);
         ui.label(egui::RichText::new("Add a vault").strong());
@@ -3585,7 +3668,7 @@ impl Notebook {
                         if here {
                             ui.label(muted("open"));
                         } else {
-                            if ui.small_button("Remove").on_hover_text("Remove from this list. The folder and its notes stay where they are.").clicked() {
+                            if ui.small_button("Remove…").on_hover_text("Remove from this list, or delete it from this computer").clicked() {
                                 remove = Some(v.clone());
                             }
                             if ui.small_button("Open").clicked() {
@@ -3597,8 +3680,126 @@ impl Notebook {
             }
         });
         if let Some(v) = remove {
-            self.prefs.recent.retain(|p| p != &v);
-            save_json(prefs_file(), &self.prefs);
+            self.ask_remove_vault(v);
+        }
+    }
+    fn ask_remove_vault(&mut self, path: PathBuf) {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let (notes, synced) = if path.is_dir() {
+            let notes = emerald::scan(&path).map_or(0, |s| s.files.keys().filter(|n| n.ends_with(".md")).count());
+            let synced = Vault::new(path.clone(), String::new()).ok().and_then(|v| sync::current(&v)).map(|(server, v, _)| match v {
+                Some(v) => format!("\"{v}\" on {server}"),
+                None => format!("the main vault on {server}"),
+            });
+            (notes, synced)
+        } else {
+            (0, None)
+        };
+        self.remove_vault = Some(RemoveVault { path, name, notes, synced, delete: false, typed: String::new(), error: None, permanent: false });
+    }
+    /// Take a vault out of Emerald and, with `delete`, off this computer: `Some(false)` moves
+    /// the folder to the system trash, `Some(true)` deletes it for good.
+    fn drop_vault(&mut self, path: &Path, delete: Option<bool>) -> Result<()> {
+        if *path == self.vault.root {
+            // Open another vault first. The default one is created if there is no other.
+            let next = self.prefs.recent.iter().find(|p| *p != path && p.is_dir()).cloned();
+            let next = next.or_else(|| Some(default_vault()).filter(|d| fs::canonicalize(d).map_or(true, |d| d != path)));
+            let next = next.ok_or_else(|| anyhow::anyhow!("Create or open another vault first"))?;
+            let old = self.vault.clone();
+            self.switch_to(next, false)?;
+            // Let a sync pass that was still running in the old vault finish first.
+            drop(old.lock.lock());
+        }
+        self.prefs.recent.retain(|p| p != path);
+        save_json(prefs_file(), &self.prefs);
+        let Some(permanent) = delete else {
+            self.say(format!("Removed {} from Emerald. Its folder is still on this computer.", leaf_of(path)));
+            return Ok(());
+        };
+        if path.exists() {
+            if permanent {
+                fs::remove_dir_all(path)?;
+            } else {
+                trash::delete(plain_path(path)).map_err(|e| anyhow::anyhow!("Couldn't move the folder to the trash: {e}"))?;
+            }
+        }
+        // Forget the folder's saved connection and open tabs.
+        let _ = sync::forget(path);
+        if let Some(f) = session_file(path) {
+            let _ = fs::remove_file(f);
+        }
+        self.say(format!("Deleted {}{}", leaf_of(path), if permanent { "" } else { " (moved to the trash)" }));
+        Ok(())
+    }
+    fn remove_vault_window(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.remove_vault.take() else {
+            return;
+        };
+        let p = pal();
+        let here = st.path == self.vault.root;
+        let mut close = false;
+        let mut act: Option<Option<bool>> = None;
+        let m = egui::Modal::new(egui::Id::new("remove-vault")).show(ctx, |ui| {
+            ui.set_width(400.);
+            ui.heading(format!("Remove \"{}\"?", st.name));
+            ui.label(egui::RichText::new(st.path.display().to_string()).small().color(p.muted));
+            ui.add_space(4.);
+            ui.label(format!("{} in this folder.", plural(st.notes, "note")));
+            match &st.synced {
+                Some(s) => ui.label(muted(format!("Synced with {s}. Deleting it here leaves the server copy alone."))),
+                None => ui.label(egui::RichText::new("Not synced with a server: this folder is the only copy.").color(p.amber)),
+            };
+            if here {
+                ui.label(muted("This vault is open. Emerald switches to another vault first."));
+            }
+            ui.add_space(8.);
+            if !st.delete {
+                ui.horizontal(|ui| {
+                    if ui.button("Remove from list").on_hover_text("Emerald forgets this vault. The folder and its notes stay on this computer.").clicked() {
+                        act = Some(None);
+                    }
+                    if ui.add(egui::Button::new(egui::RichText::new("Delete from this computer…").color(Color32::WHITE)).fill(p.red)).clicked() {
+                        st.delete = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            } else {
+                ui.label(format!("Type {} to delete the folder and everything in it.", st.name));
+                let r = ui.add(egui::TextEdit::singleline(&mut st.typed).hint_text(muted("Vault name")).desired_width(f32::INFINITY));
+                r.request_focus();
+                let ok = st.typed.trim() == st.name;
+                ui.add_space(4.);
+                ui.horizontal(|ui| {
+                    let label = if st.permanent { "Delete permanently" } else { "Move to trash" };
+                    if ui.add_enabled(ok, egui::Button::new(egui::RichText::new(label).color(Color32::WHITE)).fill(p.red)).clicked() {
+                        act = Some(Some(st.permanent));
+                    }
+                    if ui.button("Back").clicked() {
+                        st.delete = false;
+                        st.typed.clear();
+                    }
+                });
+            }
+            if let Some(e) = &st.error {
+                ui.add_space(4.);
+                ui.label(egui::RichText::new(e).color(p.red));
+            }
+        });
+        if let Some(delete) = act {
+            match self.drop_vault(&st.path, delete) {
+                Ok(()) => close = true,
+                Err(e) => {
+                    // The trash isn't available everywhere (some Linux setups, Flatpak):
+                    // offer to delete for good, still behind the typed name.
+                    st.permanent |= delete == Some(false);
+                    st.error = Some(if st.permanent && delete == Some(false) { format!("{e:#}. You can delete it permanently instead.") } else { format!("{e:#}") });
+                }
+            }
+        }
+        if !close && !m.should_close() {
+            self.remove_vault = Some(st);
         }
     }
 

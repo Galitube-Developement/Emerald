@@ -40,7 +40,7 @@ Use an HTTP client that can read the token from the environment without displayi
 | Create | `PUT /file?name=<path>&base=` | Send the complete Markdown as the raw request body. Include the empty base parameter. |
 | Update | `PUT /file?name=<path>&base=<hash>` | Send the full revised note using the SHA-256 of the exact bytes read before editing. |
 | Delete | `DELETE /file?name=<path>&base=<hash>` | Use the hash of the version selected for removal. |
-| Wait for changes | `GET /changes?after=<token>` | Returns the vault's change token as soon as it differs from `after`, or after about 25 seconds unchanged. Optional (Emerald Server 2.1.3 or later); desktop clients use it to pick up uploads within a second. |
+| Wait for changes | `GET /changes?after=<token>` | Returns the vault's change token as soon as it differs from `after`, or after about 25 seconds unchanged. Optional (Emerald Server 2.2 or later); desktop clients use it to pick up uploads within a second. |
 
 These vault-management requests go directly on `EMERALD_SERVER` (Emerald Server 2.1 or later):
 
