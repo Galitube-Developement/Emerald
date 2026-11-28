@@ -2,6 +2,7 @@ use clap::Parser;
 use emerald::Vault;
 use std::{net::SocketAddr, path::PathBuf};
 #[derive(Parser)]
+#[command(name = "emerald-server", version)]
 struct Args {
     #[arg(long)]
     folder: PathBuf,

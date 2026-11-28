@@ -16,6 +16,7 @@ use std::{
 };
 
 #[derive(Parser)]
+#[command(version)]
 struct Args {
     #[arg(long)]
     vault: Option<PathBuf>,
