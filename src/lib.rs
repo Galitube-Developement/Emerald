@@ -384,3 +384,4 @@ pub fn api() -> Router<Vault> {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 pub mod sync;
+pub mod update;

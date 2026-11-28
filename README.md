@@ -30,6 +30,7 @@ No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 | 📝 **100% plain Markdown** | Every note is an ordinary `.md` file. Open it with any editor. |
 | 🔒 **0 accounts, 0 telemetry** | Nothing leaves your machine unless you point it at your own server. |
 | 💾 **1-second autosave** | Notes save as soon as you stop typing. |
+| ⬆️ **In-app updates** | Emerald tells you when a new version is out and installs it on Windows, macOS and Linux with one click. |
 | 🔄 **Live sync** | Changes from another computer arrive in about a second. Your own changes upload when you save, when you pause for a few seconds, and when a file in the vault folder changes. |
 
 ---
@@ -112,7 +113,7 @@ Every vault is a full copy on **both** sides. On your computer it is an ordinary
 
 The search box is always at the top of the sidebar, with **New note** and **New folder** below it. Right-click a note for Rename, Move to folder, Duplicate, Copy link, Reveal and Delete; right-click a folder to add a note to it or rename it. Click a note's title to rename it; its folder is shown above as a breadcrumb. Type `[[` to link a note; links can be followed from the links row, from Preview and from the **Linked from** panel on the right. Deleted notes go to the Trash (vault name menu or Ctrl+P) and can be undone from the toast for ten seconds.
 
-The bottom bar holds the vault switcher (click the vault name for recent vaults), the note count, and the sync status. **Settings** (gear icon) has sections for Sync, Appearance (light, dark or match system), Vault and Shortcuts. Open tabs are restored the next time you open the vault.
+The bottom bar holds the vault switcher (click the vault name for recent vaults), the note count, and the sync status. **Settings** (gear icon) has sections for Sync, Appearance (light, dark or match system), Vault and Shortcuts. Open tabs are restored the next time you open the vault. When a new release is out, Emerald offers to install it: **Update now** downloads the installer for your system, checks it against the release's SHA256SUMS, closes Emerald, installs the update and opens it again (Windows asks for permission, Linux asks for your password; on macOS, if the app can't be replaced, the disk image opens instead). **Settings › About** shows the version, checks on demand, and can turn the twice-daily check off. The check only asks GitHub for the latest release; nothing about you or your notes is sent.
 
 Create notes using paths such as `Projects/Ideas`. Save with Ctrl+S or Cmd+S. Preview renders Markdown. Follow a `[[Projects/Ideas]]` link using the links above the editor, or inspect the graph and backlinks. Search matches paths, text and tags. Daily note opens today's dated entry. You can put binary attachments in the vault using your file manager.
 

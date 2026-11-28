@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use clap::Parser;
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use emerald::{atomic, digest, index, sync, target, Index, Vault};
+use emerald::{atomic, digest, index, sync, target, update, Index, Vault};
 use notify::Watcher;
 use std::{
     collections::BTreeMap,
@@ -19,6 +19,8 @@ use std::{
 const PAUSE: Duration = Duration::from_secs(3);
 /// While the user stays away, sync this often to pick up changes from other computers.
 const IDLE_SYNC: Duration = Duration::from_secs(10);
+/// How often Emerald asks GitHub whether a newer version is out.
+const UPDATE_CHECK: Duration = Duration::from_secs(12 * 60 * 60);
 /// After a sync error, wait this long before trying again on its own.
 const ERROR_SYNC: Duration = Duration::from_secs(30);
 /// Wait for files that other programs write into the vault to settle before syncing them.
@@ -479,6 +481,12 @@ enum ThemePref {
 struct Prefs {
     theme: ThemePref,
     recent: Vec<PathBuf>,
+    /// The user turned off the automatic update check.
+    #[serde(default)]
+    no_update_check: bool,
+    /// A version the user chose to skip: it isn't offered again, a later one is.
+    #[serde(default)]
+    skip_version: Option<String>,
 }
 #[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Clone)]
 struct Session {
@@ -527,6 +535,7 @@ enum Section {
     Appearance,
     Vaults,
     Shortcuts,
+    About,
 }
 #[derive(PartialEq, Clone, Copy)]
 enum SetupKind {
@@ -728,6 +737,16 @@ struct Notebook {
     remote_rx: Option<mpsc::Receiver<()>>,
     /// Keeps the listener thread alive; it stops when this notebook is dropped.
     alive: std::sync::Arc<()>,
+    // updates
+    update_check: Option<mpsc::Receiver<Result<Option<update::Release>>>>,
+    /// The running check was started from Settings, so "up to date" is worth saying.
+    update_manual: bool,
+    last_update_check: Option<Instant>,
+    /// A newer release, once a check has found one.
+    update: Option<update::Release>,
+    update_prompt: bool,
+    update_job: Option<mpsc::Receiver<Result<PathBuf>>>,
+    update_msg: Option<(bool, String)>,
     // windows
     palette: bool,
     pal_query: String,
@@ -817,6 +836,13 @@ impl Notebook {
             skipped: Vec::new(),
             remote_rx: None,
             alive: Default::default(),
+            update_check: None,
+            update_manual: false,
+            last_update_check: None,
+            update: None,
+            update_prompt: false,
+            update_job: None,
+            update_msg: None,
             palette: false,
             pal_query: String::new(),
             pal_sel: 0,
@@ -971,6 +997,185 @@ impl Notebook {
             }
             Err(e) => self.log_line(format!("can't watch the vault folder for changes: {e}")),
         }
+    }
+    // ------------------------------------------------------------ updates
+    fn check_for_update(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_check.is_some() {
+            return;
+        }
+        self.last_update_check = Some(Instant::now());
+        self.update_manual = manual;
+        let (tx, rx) = mpsc::channel();
+        self.update_check = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::check());
+            ctx.request_repaint();
+        });
+    }
+    /// Check for a newer version at start and twice a day, and finish a running download.
+    fn updates(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.update_check {
+            if let Ok(r) = rx.try_recv() {
+                self.update_check = None;
+                match r {
+                    Ok(Some(rel)) => {
+                        let skipped = self.prefs.skip_version.as_deref() == Some(rel.version.as_str());
+                        let seen = self.update.as_ref().is_some_and(|u| u.version == rel.version);
+                        if self.update_manual || (!skipped && !seen) {
+                            self.update_prompt = true;
+                            self.update_msg = None;
+                        }
+                        self.log_line(format!("update: Emerald {} is available", rel.version));
+                        self.update = Some(rel);
+                    }
+                    Ok(None) => {
+                        self.update = None;
+                        if self.update_manual {
+                            self.say(format!("Emerald {} is up to date", env!("CARGO_PKG_VERSION")));
+                        }
+                    }
+                    Err(e) => {
+                        self.log_line(format!("update check failed: {e:#}"));
+                        if self.update_manual {
+                            self.fail(format!("Couldn't check for updates: {e}"));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rx) = &self.update_job {
+            if let Ok(r) = rx.try_recv() {
+                self.update_job = None;
+                match r.and_then(|path| update::install(&path)) {
+                    Ok(true) => {
+                        // A helper installs the new version once Emerald has closed.
+                        if let Err(e) = self.save() {
+                            self.fail(e);
+                        } else {
+                            self.say("Installing the update…");
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    Ok(false) => self.update_msg = Some((false, "The installer is open. Finish it, then start Emerald again.".into())),
+                    Err(e) => self.update_msg = Some((true, format!("{e:#}"))),
+                }
+            }
+        }
+        if !self.prefs.no_update_check {
+            match self.last_update_check {
+                Some(t) if t.elapsed() < UPDATE_CHECK => ctx.request_repaint_after(UPDATE_CHECK - t.elapsed()),
+                _ => self.check_for_update(ctx, false),
+            }
+        }
+    }
+    fn update_window(&mut self, ctx: &egui::Context) {
+        if !self.update_prompt || self.welcome || self.tour.is_some() || self.setup.is_some() {
+            return;
+        }
+        let Some(rel) = self.update.clone() else {
+            self.update_prompt = false;
+            return;
+        };
+        let p = pal();
+        let downloading = self.update_job.is_some();
+        let mut open = true;
+        egui::Window::new("Update available").open(&mut open).collapsible(false).resizable(false).default_width(420.).anchor(egui::Align2::CENTER_TOP, [0., 90.]).show(ctx, |ui| {
+            ui.heading(format!("Emerald {} is available", rel.version));
+            ui.label(muted(format!("You have version {}.", env!("CARGO_PKG_VERSION"))));
+            if !rel.notes.trim().is_empty() {
+                ui.add_space(4.);
+                egui::ScrollArea::vertical().max_height(160.).show(ui, |ui| {
+                    CommonMarkViewer::new().show(ui, &mut self.cache, &rel.notes);
+                });
+            }
+            ui.add_space(6.);
+            if downloading {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Downloading and checking the installer…");
+                });
+            } else if let Some((err, m)) = &self.update_msg {
+                ui.label(egui::RichText::new(m).color(if *err { p.red } else { p.muted }));
+            }
+            if rel.installable() && !downloading {
+                let how = if cfg!(windows) {
+                    "Emerald closes, installs the update and opens again. Windows asks for permission first."
+                } else if cfg!(target_os = "macos") {
+                    "Emerald closes, replaces itself with the new version and opens again."
+                } else if std::env::var_os("FLATPAK_ID").is_some() {
+                    "Emerald closes, installs the new Flatpak and opens again."
+                } else {
+                    "Emerald closes, asks for your password to install the package, and opens again."
+                };
+                ui.label(egui::RichText::new(how).small().color(p.muted));
+            }
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                if rel.installable() && ui.add_enabled(!downloading, egui::Button::new(egui::RichText::new("Update now").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                    match self.save() {
+                        Err(e) => self.update_msg = Some((true, e.to_string())),
+                        Ok(()) => {
+                            self.update_msg = None;
+                            let (tx, rx) = mpsc::channel();
+                            self.update_job = Some(rx);
+                            let (rel, ctx) = (rel.clone(), ctx.clone());
+                            std::thread::spawn(move || {
+                                let _ = tx.send(update::download(&rel, &update::download_dir()));
+                                ctx.request_repaint();
+                            });
+                        }
+                    }
+                }
+                if ui.button("Release page").clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(&rel.page));
+                }
+                if ui.add_enabled(!downloading, egui::Button::new("Later")).clicked() {
+                    self.update_prompt = false;
+                }
+                if ui.add_enabled(!downloading, egui::Button::new("Skip this version")).on_hover_text("Don't offer this version again").clicked() {
+                    self.prefs.skip_version = Some(rel.version.clone());
+                    save_json(prefs_file(), &self.prefs);
+                    self.update_prompt = false;
+                }
+            });
+        });
+        if !open {
+            self.update_prompt = false;
+        }
+    }
+    fn about_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = pal();
+        ui.label(egui::RichText::new(format!("Emerald {}", env!("CARGO_PKG_VERSION"))).strong());
+        match &self.update {
+            Some(rel) => {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Version {} is available.", rel.version)).color(p.accent));
+                    if ui.button("Show update…").clicked() {
+                        self.update_prompt = true;
+                    }
+                });
+            }
+            None if self.last_update_check.is_some() && self.update_check.is_none() => {
+                ui.label(muted(format!("Up to date. Last checked {}.", self.last_update_check.map(ago).unwrap_or_default())));
+            }
+            None => {}
+        }
+        ui.add_space(6.);
+        let mut auto = !self.prefs.no_update_check;
+        if ui.checkbox(&mut auto, "Check for updates automatically").on_hover_text("Asks GitHub for the latest release at start and twice a day. Nothing about you or your notes is sent.").changed() {
+            self.prefs.no_update_check = !auto;
+            save_json(prefs_file(), &self.prefs);
+        }
+        ui.horizontal(|ui| {
+            let checking = self.update_check.is_some();
+            if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
+                self.check_for_update(ctx, true);
+            }
+            if checking {
+                ui.spinner();
+            }
+        });
     }
     /// Ask the server, in a loop, to say when the vault changes there. Another client's
     /// upload then reaches this one within about a second, like a streaming drive.
@@ -1461,6 +1666,7 @@ impl eframe::App for Notebook {
             }
         }
         self.watch(ctx);
+        self.updates(ctx);
         if self.remote_rx.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) && self.sync_state != SyncState::Off {
             // Another client changed the server vault: fetch it now, even mid-typing.
             self.sync_wanted = true;
@@ -1910,6 +2116,12 @@ impl eframe::App for Notebook {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let nconf = self.conflicts().len();
+                        let offered = self.update.as_ref().filter(|u| self.prefs.skip_version.as_deref() != Some(u.version.as_str()));
+                        if let Some(v) = offered.map(|u| u.version.clone()) {
+                            if ui.add(egui::Button::new(egui::RichText::new(format!("⬆ Update to {v}")).size(12.5).color(p.accent)).frame(false)).on_hover_text("A newer version of Emerald is available").clicked() {
+                                self.update_prompt = true;
+                            }
+                        }
                         let (txt, col, tip) = match &self.sync_state {
                             SyncState::Off => ("Sync off".to_owned(), p.muted, "Click to set up sync".to_owned()),
                             SyncState::Syncing => ("⟳ Syncing…".to_owned(), p.muted, "Syncing with the server".to_owned()),
@@ -2225,6 +2437,7 @@ impl eframe::App for Notebook {
         self.compare_window(ctx, &mut result);
         self.undo_toast(ctx, &mut result);
         self.vault_window(ctx);
+        self.update_window(ctx);
         self.welcome_window(ctx);
         self.setup_window(ctx);
         self.tour_window(ctx, &mut result);
@@ -2549,7 +2762,7 @@ impl Notebook {
         let mut open = true;
         egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(500.).anchor(egui::Align2::CENTER_TOP, [0., 60.]).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                for (s, l) in [(Section::Sync, "Sync"), (Section::Appearance, "Appearance"), (Section::Vaults, "Vaults"), (Section::Shortcuts, "Shortcuts")] {
+                for (s, l) in [(Section::Sync, "Sync"), (Section::Appearance, "Appearance"), (Section::Vaults, "Vaults"), (Section::Shortcuts, "Shortcuts"), (Section::About, "About")] {
                     ui.selectable_value(&mut section, s, l);
                 }
             });
@@ -2585,6 +2798,7 @@ impl Notebook {
                     });
                 }
                 Section::Vaults => self.vaults_section(ui),
+                Section::About => self.about_section(ui, ctx),
                 Section::Shortcuts => {
                     egui::Grid::new("keys").num_columns(2).spacing([24., 6.]).show(ui, |ui| {
                         for (k, d) in [
@@ -3182,6 +3396,11 @@ impl Notebook {
         let mut nb = Notebook::new(p)?;
         nb.log = std::mem::take(&mut self.log);
         nb.show_log = self.show_log;
+        // Opening another vault doesn't check for updates again or forget a found one.
+        nb.last_update_check = self.last_update_check;
+        nb.update = self.update.take();
+        nb.update_check = self.update_check.take();
+        nb.update_job = self.update_job.take();
         if sync_now && nb.sync_state != SyncState::Off {
             nb.sync_wanted = true;
         }
