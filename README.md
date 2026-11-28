@@ -30,7 +30,7 @@ No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 | 📝 **100% plain Markdown** | Every note is an ordinary `.md` file. Open it with any editor. |
 | 🔒 **0 accounts, 0 telemetry** | Nothing leaves your machine unless you point it at your own server. |
 | 💾 **1-second autosave** | Notes save as soon as you stop typing. |
-| 🔄 **Sync on pause** | Connected clients sync when you save, when you pause for a few seconds, and when a file in the vault folder changes. |
+| 🔄 **Live sync** | Changes from another computer arrive in about a second. Your own changes upload when you save, when you pause for a few seconds, and when a file in the vault folder changes. |
 
 ---
 
@@ -158,7 +158,7 @@ notes.example.org {
 }
 ```
 
-In each client, open **Settings › Sync** (or click **Sync off** in the bottom bar), enter the HTTPS address and the same token, optionally a **Server vault** name (leave it empty for the server's main vault; **Test** lists the existing ones), press **Test**, then **Connect**. To bring a folder you already have onto the server, use **Settings › Vaults › Import a folder…** instead. Connected clients save and sync when you press Ctrl+S, when you stop typing or clicking for three seconds, and when another program (an editor, a file manager, an AI agent) adds, changes or deletes a file in the vault folder. While you stay idle they check for server updates every ten seconds. Syncing never blocks renaming or deleting; the bottom bar shows when the last sync happened. For testing on one machine use http://127.0.0.1:7878. The client saves the connection, including the token, in the current user's configuration directory outside the vault. Alternatively supply both EMERALD_SERVER and EMERALD_TOKEN in the client's environment.
+In each client, open **Settings › Sync** (or click **Sync off** in the bottom bar), enter the HTTPS address and the same token, optionally a **Server vault** name (leave it empty for the server's main vault; **Test** lists the existing ones), press **Test**, then **Connect**. To bring a folder you already have onto the server, use **Settings › Vaults › Import a folder…** instead. Connected clients save and sync when you press Ctrl+S, when you stop typing or clicking for three seconds, and when another program (an editor, a file manager, an AI agent) adds, changes or deletes a file in the vault folder. When another client uploads a change, the server tells every connected client and they download it within about a second, like a streaming drive (this needs Emerald Server 2.1.3 or later; with an older server, clients check every ten seconds while you are idle). A file that can't be synced, for example one that another program has locked or whose name contains `? * : |`, is skipped and listed in the log instead of stopping the sync. Syncing never blocks renaming or deleting; the bottom bar shows when the last sync happened. For testing on one machine use http://127.0.0.1:7878. The client saves the connection, including the token, in the current user's configuration directory outside the vault. Alternatively supply both EMERALD_SERVER and EMERALD_TOKEN in the client's environment.
 
 <details>
 <summary><b>How sync handles conflicts, deletions and limits</b></summary>

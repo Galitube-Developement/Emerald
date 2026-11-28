@@ -118,11 +118,13 @@ pub fn create_vault(server: &str, token: &str, name: &str) -> Result<()> {
     Ok(())
 }
 /// What one sync pass did.
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Summary {
     pub sent: usize,
     pub received: usize,
     pub conflicts: usize,
+    /// Local files the pass left alone, and why.
+    pub skipped: Vec<String>,
 }
 impl std::fmt::Display for Summary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -132,6 +134,9 @@ impl std::fmt::Display for Summary {
         write!(f, "Sent {}, received {}", self.sent, self.received)?;
         if self.conflicts > 0 {
             write!(f, ", {} conflict{} saved as copies", self.conflicts, if self.conflicts == 1 { "" } else { "s" })?;
+        }
+        if !self.skipped.is_empty() {
+            write!(f, ", {} file{} skipped", self.skipped.len(), if self.skipped.len() == 1 { "" } else { "s" })?;
         }
         Ok(())
     }
@@ -183,7 +188,7 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
         .send()?
         .error_for_status()?
         .json()?;
-    let local = index(&v.root)?;
+    let Scan { files: local, unreadable, problems } = scan(&v.root)?;
     let state = v.root.join(format!(
         ".emerald-sync-{}.json",
         digest(url.as_str().as_bytes())
@@ -197,9 +202,10 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
         .keys()
         .chain(remote.keys())
         .chain(base.keys())
+        .filter(|n| !unreadable.contains(*n))
         .cloned()
         .collect();
-    let mut sum = Summary::default();
+    let mut sum = Summary { skipped: problems, ..Summary::default() };
     for n in names {
         let (l, r, b) = (local.get(&n), remote.get(&n), base.get(&n));
         let p = target(&v.root, &n)?;
@@ -279,6 +285,25 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
     }
     Ok(sum)
 }
+/// Wait until the server vault changes, for at most about 25 seconds. Returns the vault's
+/// change token, which differs from `after` when something changed, or `None` when the
+/// server is older than 2.1.3 and can't tell (the client then just syncs every few seconds).
+pub fn wait_for_change(c: &Connection, after: &str) -> Result<Option<String>> {
+    let url = vault_url(&c.server, c.vault.as_deref())?.join("changes")?;
+    let r = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?
+        .get(url)
+        .query(&[("after", after)])
+        .bearer_auth(&c.token)
+        .send()?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    Ok(Some(r.error_for_status()?.text()?))
+}
 pub fn configured(v: &Vault) -> bool {
     (std::env::var("EMERALD_SERVER").is_ok() && std::env::var("EMERALD_TOKEN").is_ok())
         || config_file(v).map(|p| p.exists()).unwrap_or(false)
@@ -301,6 +326,7 @@ pub fn test(server: &str, token: &str, vault: Option<&str>) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     fn serve(dir: &Path, token: &str) -> String {
         let app = crate::api().with_state(Vault::new(dir.to_owned(), token.to_owned()).unwrap());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -363,5 +389,56 @@ mod tests {
         assert!(create_vault(&url, &token, "../escape").is_err());
         assert!(create_vault(&url, &token, ".hidden").is_err());
         assert!(vaults(&url, &"x".repeat(40)).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn odd_local_files_are_skipped_not_fatal() {
+        let token = "t".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        let a = tempfile::tempdir().unwrap();
+        fs::write(a.path().join("Shared.md"), "from a").unwrap();
+        assert_eq!(sync_with(a.path(), &url, &token, None).sent, 1);
+
+        // Client B has an unsyncable name and a symbolic link where the server has a note.
+        let b = tempfile::tempdir().unwrap();
+        fs::write(b.path().join("bad?.md"), "x").unwrap();
+        fs::write(b.path().join("Mine.md"), "from b").unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::write(elsewhere.path().join("t.md"), "outside").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("t.md"), b.path().join("Shared.md")).unwrap();
+        let s = sync_with(b.path(), &url, &token, None);
+        assert_eq!((s.sent, s.received, s.skipped.len()), (1, 0, 2), "{s:?}");
+        // The server copy behind the link is neither deleted nor overwritten.
+        assert_eq!(fs::read_to_string(server.path().join("Shared.md")).unwrap(), "from a");
+        assert_eq!(fs::read_to_string(server.path().join("Mine.md")).unwrap(), "from b");
+    }
+    #[test]
+    fn clients_hear_about_changes_right_away() {
+        let token = "t".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        create_vault(&url, &token, "Notes").unwrap();
+        let c = Connection { server: url.clone(), token: token.clone(), vault: Some("Notes".into()) };
+        let first = wait_for_change(&c, "").unwrap().unwrap();
+        let waiter = {
+            let (c, first) = (c.clone(), first.clone());
+            std::thread::spawn(move || {
+                let t = Instant::now();
+                (wait_for_change(&c, &first).unwrap().unwrap(), t.elapsed())
+            })
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // A change in another vault doesn't wake it; one in this vault does.
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("x.md"), "x").unwrap();
+        sync_with(other.path(), &url, &token, None);
+        let mine = tempfile::tempdir().unwrap();
+        fs::write(mine.path().join("y.md"), "y").unwrap();
+        sync_with(mine.path(), &url, &token, Some("Notes"));
+        let (next, took) = waiter.join().unwrap();
+        assert_ne!(next, first);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert_eq!(wait_for_change(&c, "").unwrap().unwrap(), next);
     }
 }

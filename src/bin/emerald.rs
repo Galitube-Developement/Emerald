@@ -722,6 +722,12 @@ struct Notebook {
     fs_changed: Option<Instant>,
     /// Every file in the vault with its hash, as of the last refresh or save.
     files: Index,
+    /// Files left out of the vault list and of sync, and why.
+    skipped: Vec<String>,
+    /// Hears from the server when another client uploads a change.
+    remote_rx: Option<mpsc::Receiver<()>>,
+    /// Keeps the listener thread alive; it stops when this notebook is dropped.
+    alive: std::sync::Arc<()>,
     // windows
     palette: bool,
     pal_query: String,
@@ -808,6 +814,9 @@ impl Notebook {
             fs_rx: None,
             fs_changed: None,
             files: Index::new(),
+            skipped: Vec::new(),
+            remote_rx: None,
+            alive: Default::default(),
             palette: false,
             pal_query: String::new(),
             pal_sel: 0,
@@ -885,14 +894,28 @@ impl Notebook {
         self.pending.is_some()
     }
     fn refresh(&mut self) -> Result<()> {
-        let files = index(&self.vault.root)?;
+        // One odd file (locked by another program, an unsyncable name) must not hide the
+        // rest of the vault, so it is skipped and reported once in the log.
+        let scan = emerald::scan(&self.vault.root)?;
         let mut notes = BTreeMap::new();
-        for n in files.keys().filter(|n| n.ends_with(".md")) {
-            notes.insert(n.clone(), fs::read_to_string(target(&self.vault.root, n)?)?);
+        for n in scan.files.keys().filter(|n| n.ends_with(".md")) {
+            if let Ok(b) = fs::read(target(&self.vault.root, n)?) {
+                notes.insert(n.clone(), String::from_utf8_lossy(&b).into_owned());
+            }
         }
         self.notes = notes;
-        self.files = files;
+        self.files = scan.files;
+        self.report_skipped(scan.problems);
         Ok(())
+    }
+    /// Log files that can't be read or synced, once each time the list changes.
+    fn report_skipped(&mut self, problems: Vec<String>) {
+        if problems != self.skipped {
+            for m in &problems {
+                self.log_line(format!("skipped {m}"));
+            }
+            self.skipped = problems;
+        }
     }
     /// Read the vault again after something else changed it, and show the open note's new
     /// text unless it has unsaved edits.
@@ -927,6 +950,7 @@ impl Notebook {
         if std::mem::replace(&mut self.watch_tried, true) {
             return;
         }
+        self.listen(ctx);
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
@@ -948,6 +972,40 @@ impl Notebook {
             Err(e) => self.log_line(format!("can't watch the vault folder for changes: {e}")),
         }
     }
+    /// Ask the server, in a loop, to say when the vault changes there. Another client's
+    /// upload then reaches this one within about a second, like a streaming drive.
+    fn listen(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = mpsc::channel();
+        self.remote_rx = Some(rx);
+        let alive = std::sync::Arc::downgrade(&self.alive);
+        let vault = self.vault.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut token = String::new();
+            while alive.strong_count() > 0 {
+                let Some(c) = sync::connection(&vault) else {
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                };
+                match sync::wait_for_change(&c, &token) {
+                    Ok(Some(t)) => {
+                        // The first answer only tells us where the server is.
+                        if !token.is_empty() && t != token && tx.send(()).is_ok() {
+                            ctx.request_repaint();
+                        }
+                        token = t;
+                    }
+                    // The server is too old to tell; regular syncing still works.
+                    Ok(None) => return,
+                    Err(_) => {
+                        // Sync once the server is back, in case something changed meanwhile.
+                        token = "offline".into();
+                        std::thread::sleep(Duration::from_secs(10));
+                    }
+                }
+            }
+        });
+    }
     /// Note watcher events that show a change the app hasn't seen yet. Its own saves and the
     /// files a sync pass downloads are already in `files`, so they don't count.
     fn outside_changes(&mut self) {
@@ -966,7 +1024,7 @@ impl Notebook {
         }
         let inside = format!("{n}/");
         match fs::metadata(p) {
-            Ok(m) if m.is_dir() => index(p).map_or(true, |i| i.iter().any(|(k, h)| self.files.get(&format!("{inside}{k}")) != Some(h))),
+            Ok(m) if m.is_dir() => emerald::scan(p).map(|s| s.files).map_or(true, |i| i.iter().any(|(k, h)| self.files.get(&format!("{inside}{k}")) != Some(h))),
             Ok(_) => fs::read(p).map_or(true, |b| self.files.get(&n) != Some(&digest(&b))),
             Err(_) => self.files.contains_key(&n) || self.files.keys().any(|k| k.starts_with(&inside)),
         }
@@ -1219,12 +1277,15 @@ impl Notebook {
             let _ = self.save();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.reread()?;
+        // Settle the sync state first: if reading the vault again fails, the status must
+        // still leave "Syncing…" and show what went wrong.
+        let reread = self.reread();
         match result {
             Ok(s) => {
                 if s.sent + s.received > 0 || s.conflicts > 0 {
                     self.log_line(format!("sync: {s}"));
                 }
+                self.report_skipped(s.skipped);
                 self.sync_state = SyncState::Idle;
                 self.last_sync = Some(Instant::now());
             }
@@ -1240,7 +1301,7 @@ impl Notebook {
                 self.sync_state = SyncState::Error(m);
             }
         }
-        Ok(())
+        reread
     }
     // ------------------------------------------------------------ graph
     fn graph(&mut self, ui: &mut egui::Ui) -> Option<String> {
@@ -1400,6 +1461,10 @@ impl eframe::App for Notebook {
             }
         }
         self.watch(ctx);
+        if self.remote_rx.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) && self.sync_state != SyncState::Off {
+            // Another client changed the server vault: fetch it now, even mid-typing.
+            self.sync_wanted = true;
+        }
         if !busy {
             // A finished pass has refreshed `files`, so its own downloads don't count here.
             self.outside_changes();
@@ -2565,7 +2630,7 @@ impl Notebook {
             if *env {
                 ui.label(muted("Set by the EMERALD_SERVER, EMERALD_TOKEN and EMERALD_VAULT environment variables."));
             }
-            ui.label(muted("Changes sync when you save, when you pause for a few seconds, and when files in the vault folder change."));
+            ui.label(muted("Changes from other computers arrive within seconds. Yours sync when you save, when you pause for a few seconds, and when files in the vault folder change."));
             ui.add_space(6.);
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.busy(), egui::Button::new("Sync now")).clicked() {

@@ -50,6 +50,10 @@ fn valid_part(part: &str) -> Result<()> {
     );
     Ok(())
 }
+/// Check that a relative vault path is one the server accepts, without touching the disk.
+pub fn valid_name(name: &str) -> Result<()> {
+    name.split('/').try_for_each(valid_part)
+}
 pub fn target(root: &Path, name: &str) -> Result<PathBuf> {
     let mut p = root.to_owned();
     for part in name.split('/') {
@@ -76,6 +80,57 @@ pub fn vault_name(name: &str) -> Result<&str> {
 }
 pub fn index(root: &Path) -> Result<Index> {
     walk(root, false)
+}
+/// What [`scan`] found in a local vault folder.
+#[derive(Default)]
+pub struct Scan {
+    pub files: Index,
+    /// Files with valid names that could not be read right now (locked by another program,
+    /// a symbolic link, a cloud placeholder that won't download…). Sync leaves these names
+    /// alone instead of treating them as deleted.
+    pub unreadable: std::collections::BTreeSet<String>,
+    /// One line per file that was left out, and why.
+    pub problems: Vec<String>,
+}
+/// Like [`index`], but a file that can't be read or synced is reported and skipped instead
+/// of failing the whole vault. A folder that can't be listed still fails, because its files
+/// would otherwise look deleted.
+pub fn scan(root: &Path) -> Result<Scan> {
+    let mut out = Scan::default();
+    for entry in walkdir::WalkDir::new(root)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+    {
+        let e = entry?;
+        if e.file_type().is_dir() {
+            continue;
+        }
+        let rel = e.path().strip_prefix(root)?;
+        let Some(n) = rel.to_str().map(|s| s.replace(std::path::MAIN_SEPARATOR, "/")) else {
+            out.problems.push(format!("{}: the name isn't valid Unicode", rel.to_string_lossy()));
+            continue;
+        };
+        if valid_name(&n).is_err() {
+            out.problems.push(format!("{n}: the name can't be synced (it contains < > : \" \\ | ? * or ends with a space or dot)"));
+            continue;
+        }
+        let read = if e.path_is_symlink() || e.file_type().is_symlink() {
+            Err(anyhow!("symbolic links can't be synced"))
+        } else {
+            fs::read(e.path()).map_err(Into::into)
+        };
+        match read {
+            Ok(b) => {
+                out.files.insert(n, digest(&b));
+            }
+            Err(err) => {
+                out.problems.push(format!("{n}: {err}"));
+                out.unreadable.insert(n);
+            }
+        }
+    }
+    Ok(out)
 }
 /// Like [`index`], but leaves out the top-level `Vaults` folder of a server root.
 fn index_main(root: &Path) -> Result<Index> {
@@ -105,11 +160,37 @@ fn walk(root: &Path, skip_vaults: bool) -> Result<Index> {
     }
     Ok(out)
 }
+/// Tells waiting clients when a vault on the server changes, so they can download the new
+/// version right away instead of polling.
+pub struct Feed {
+    /// Random per server start, so a client never mistakes a restarted server's counter
+    /// for one it has already seen.
+    epoch: u64,
+    gens: Mutex<std::collections::HashMap<String, u64>>,
+    tx: tokio::sync::watch::Sender<()>,
+}
+impl Default for Feed {
+    fn default() -> Self {
+        Self { epoch: rand::random(), gens: Default::default(), tx: tokio::sync::watch::channel(()).0 }
+    }
+}
+impl Feed {
+    /// The current change token of one vault (`""` is the main vault).
+    fn token(&self, vault: &str) -> String {
+        let g = self.gens.lock().unwrap().get(vault).copied().unwrap_or(0);
+        format!("{:016x}-{g}", self.epoch)
+    }
+    fn bump(&self, vault: &str) {
+        *self.gens.lock().unwrap().entry(vault.to_owned()).or_default() += 1;
+        self.tx.send_replace(());
+    }
+}
 #[derive(Clone)]
 pub struct Vault {
     pub root: PathBuf,
     pub token: String,
     pub lock: Arc<Mutex<()>>,
+    pub feed: Arc<Feed>,
 }
 impl Vault {
     pub fn new(root: PathBuf, token: String) -> Result<Self> {
@@ -118,6 +199,7 @@ impl Vault {
             root: root.canonicalize()?,
             token,
             lock: Default::default(),
+            feed: Default::default(),
         })
     }
     pub fn auth(&self, h: &HeaderMap) -> bool {
@@ -144,6 +226,13 @@ enum Scope {
     Named(String),
 }
 impl Scope {
+    /// The key this vault's changes are counted under.
+    fn key(&self) -> Result<String, ErrResp> {
+        match self {
+            Scope::Main => Ok(String::new()),
+            Scope::Named(n) => Ok(vault_name(n).map_err(bad)?.to_owned()),
+        }
+    }
     fn root(&self, v: &Vault) -> Result<PathBuf, ErrResp> {
         match self {
             Scope::Main => Ok(v.root.clone()),
@@ -201,7 +290,28 @@ fn change(v: &Vault, h: &HeaderMap, s: Scope, q: File, b: Option<Bytes>) -> Resu
     } else if !old.is_empty() {
         fs::remove_file(p).map_err(bad)?
     }
+    v.feed.bump(&s.key()?);
     Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct After {
+    #[serde(default)]
+    after: String,
+}
+/// `GET …/changes?after=<token>`: answer with the vault's change token as soon as it differs
+/// from `after`, or after 25 seconds with the unchanged token. Clients call it in a loop to
+/// hear about other clients' uploads within a second.
+async fn changes_in(v: Vault, h: HeaderMap, s: Scope, a: After) -> Result<String, ErrResp> {
+    check(&v, &h)?;
+    let key = s.key()?;
+    let mut rx = v.feed.tx.subscribe();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
+    loop {
+        let now = v.feed.token(&key);
+        if now != a.after || tokio::time::timeout_at(deadline, rx.changed()).await.is_err() {
+            return Ok(now);
+        }
+    }
 }
 async fn list(State(v): State<Vault>, h: HeaderMap) -> Result<Json<Index>, ErrResp> {
     list_in(&v, &h, Scope::Main)
@@ -226,6 +336,12 @@ async fn named_write(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<S
 }
 async fn named_remove(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<String>, Query(q): Query<File>) -> Result<StatusCode, ErrResp> {
     change(&v, &h, Scope::Named(n), q, None)
+}
+async fn changes(State(v): State<Vault>, h: HeaderMap, Query(a): Query<After>) -> Result<String, ErrResp> {
+    changes_in(v, h, Scope::Main, a).await
+}
+async fn named_changes(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<String>, Query(a): Query<After>) -> Result<String, ErrResp> {
+    changes_in(v, h, Scope::Named(n), a).await
 }
 /// `GET /vaults`: the names of the server's named vaults, sorted.
 async fn vaults(State(v): State<Vault>, h: HeaderMap) -> Result<Json<Vec<String>>, ErrResp> {
@@ -259,10 +375,12 @@ pub fn api() -> Router<Vault> {
     Router::new()
         .route("/files", get(list))
         .route("/file", get(read).put(write).delete(remove))
+        .route("/changes", get(changes))
         .route("/vaults", get(vaults))
         .route("/vaults/{vault}", put(create_vault))
         .route("/vaults/{vault}/files", get(named_list))
         .route("/vaults/{vault}/file", get(named_read).put(named_write).delete(named_remove))
+        .route("/vaults/{vault}/changes", get(named_changes))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 pub mod sync;
