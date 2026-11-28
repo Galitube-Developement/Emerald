@@ -558,6 +558,9 @@ struct Session {
     sidebar: bool,
     sort_desc: bool,
     hide_links: bool,
+    /// Folders the user collapsed in the file tree, as `Projects/2026/`. New folders start open.
+    #[serde(default)]
+    closed: std::collections::BTreeSet<String>,
 }
 fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Emerald"))
@@ -694,7 +697,15 @@ impl Tree {
             None => self.files.push((full.to_owned(), stem(rest).to_owned())),
         }
     }
-    fn show(&self, ui: &mut egui::Ui, path: &str, cur: &str, act: &mut Option<Act>, desc: bool, collapse: bool) {
+    /// Every folder in the tree, as `Projects/2026/`.
+    fn folders(&self, path: &str, out: &mut std::collections::BTreeSet<String>) {
+        for (d, t) in &self.dirs {
+            let full = format!("{path}{d}/");
+            t.folders(&full, out);
+            out.insert(full);
+        }
+    }
+    fn show(&self, ui: &mut egui::Ui, path: &str, cur: &str, act: &mut Option<Act>, desc: bool, closed: &mut std::collections::BTreeSet<String>) {
         let mut dirs: Vec<_> = self.dirs.iter().collect();
         let mut files: Vec<_> = self.files.iter().collect();
         if desc {
@@ -703,11 +714,19 @@ impl Tree {
         }
         for (d, t) in dirs {
             let full = format!("{path}{d}/");
+            // The open state lives in the session, so it survives a restart.
+            let open = !closed.contains(&full);
             let r = egui::CollapsingHeader::new(d)
                 .id_salt(&full)
-                .default_open(true)
-                .open(collapse.then_some(false))
-                .show(ui, |ui| t.show(ui, &full, cur, act, desc, collapse));
+                .open(Some(open))
+                .show(ui, |ui| t.show(ui, &full, cur, act, desc, closed));
+            if r.header_response.clicked() {
+                if open {
+                    closed.insert(full.clone());
+                } else {
+                    closed.remove(&full);
+                }
+            }
             r.header_response.context_menu(|ui| {
                 if ui.button("New note here").clicked() {
                     *act = Some(Act::NewIn(full.clone()));
@@ -764,6 +783,8 @@ struct Notebook {
     sidebar: bool,
     sort_desc: bool,
     collapse: bool,
+    /// Collapsed folders in the file tree (see `Session::closed`).
+    closed: std::collections::BTreeSet<String>,
     query: String,
     focus_search: bool,
     new_folder: Option<String>,
@@ -877,6 +898,7 @@ impl Notebook {
             sidebar: true,
             sort_desc: false,
             collapse: false,
+            closed: Default::default(),
             query: String::new(),
             focus_search: false,
             new_folder: None,
@@ -964,6 +986,7 @@ impl Notebook {
             app.sidebar = session.sidebar;
             app.sort_desc = session.sort_desc;
             app.hide_links = session.hide_links;
+            app.closed = session.closed.clone();
             app.tabs = session.tabs.iter().filter(|t| app.notes.contains_key(*t)).cloned().collect();
             let active = if app.tabs.contains(&session.active) { Some(session.active.clone()) } else { app.tabs.last().cloned() };
             if let Some(a) = active {
@@ -981,6 +1004,7 @@ impl Notebook {
             sidebar: self.sidebar,
             sort_desc: self.sort_desc,
             hide_links: self.hide_links,
+            closed: self.closed.clone(),
         }
     }
     fn say(&mut self, m: impl Into<String>) {
@@ -1485,6 +1509,7 @@ impl Notebook {
             None => n.to_owned(),
         };
         self.tabs = self.tabs.iter().map(|t| remap(t)).collect();
+        self.closed = self.closed.iter().map(|f| remap(f)).collect();
         if !self.doc.name.is_empty() {
             self.doc.name = remap(&self.doc.name);
         }
@@ -2037,7 +2062,15 @@ impl eframe::App for Notebook {
                                 ui.label(muted("No notes yet."));
                                 ui.label(muted("Press + New note to write your first one."));
                             }
-                            tree.show(ui, "", &self.doc.name, &mut act, self.sort_desc, collapse_now);
+                            let mut all = std::collections::BTreeSet::new();
+                            tree.folders("", &mut all);
+                            if collapse_now {
+                                self.closed = all;
+                            } else if !all.is_empty() {
+                                // Forget folders that no longer exist.
+                                self.closed.retain(|f| all.contains(f));
+                            }
+                            tree.show(ui, "", &self.doc.name, &mut act, self.sort_desc, &mut self.closed);
                             return;
                         }
                         let mut hits = 0;
