@@ -52,9 +52,33 @@ fn vault_url(server: &str, vault: Option<&str>) -> Result<reqwest::Url> {
     }
     Ok(url)
 }
-fn client(timeout: bool) -> Result<Client> {
-    let b = Client::builder().redirect(reqwest::redirect::Policy::none());
-    Ok(if timeout { b.timeout(std::time::Duration::from_secs(10)) } else { b }.build()?)
+fn client(short: bool) -> Result<Client> {
+    // A sync pass may move files of up to 64 MiB, so it gets a longer limit. Either way a
+    // dead connection ends with an error instead of leaving the pass running forever.
+    let secs = if short { 10 } else { 300 };
+    Ok(Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(secs))
+        .build()?)
+}
+/// A local file changed while a sync pass was running, so the pass stopped before it could
+/// overwrite or upload a stale copy. Nothing is lost: the next pass picks the change up.
+#[derive(Debug)]
+pub struct ChangedDuringSync(pub String);
+impl std::fmt::Display for ChangedDuringSync {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} changed during sync", self.0)
+    }
+}
+impl std::error::Error for ChangedDuringSync {}
+/// The hash of a local file now, or `None` if it doesn't exist.
+fn local_hash(p: &Path) -> Result<Option<String>> {
+    match fs::read(p) {
+        Ok(b) => Ok(Some(digest(&b))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 pub fn configure(v: &Vault, mut c: Connection) -> Result<()> {
     server_url(&c.server)?;
@@ -188,10 +212,16 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
                     ("base", r.map(String::as_str).unwrap_or("")),
                 ];
                 let req = if let Some(hash) = l {
-                    let data = fs::read(&p)?;
-                    ensure!(&digest(&data) == hash, "Local file changed during sync");
+                    let data = match fs::read(&p) {
+                        Ok(d) if &digest(&d) == hash => d,
+                        _ => return Err(ChangedDuringSync(n).into()),
+                    };
                     http.put(file).body(data)
                 } else {
+                    // Don't delete the server copy if the file has come back meanwhile.
+                    if local_hash(&p)?.is_some() {
+                        return Err(ChangedDuringSync(n).into());
+                    }
                     http.delete(file)
                 };
                 req.query(&params)
@@ -215,6 +245,11 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
                 } else {
                     None
                 };
+                // The user (or another program) may have saved, renamed or deleted the
+                // file since the pass started. Stop rather than overwrite that change.
+                if local_hash(&p)?.as_ref() != l {
+                    return Err(ChangedDuringSync(n).into());
+                }
                 if l != b {
                     if l.is_some() {
                         let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("bin");

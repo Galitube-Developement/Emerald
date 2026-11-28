@@ -26,6 +26,7 @@ egui_commonmark = { version = "0.20", default-features = false }
 chrono = "0.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.15"
+notify = "8"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["wgpu"] }

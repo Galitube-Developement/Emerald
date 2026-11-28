@@ -3,7 +3,8 @@ use anyhow::{ensure, Result};
 use clap::Parser;
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use emerald::{atomic, digest, index, sync, target, Vault};
+use emerald::{atomic, digest, index, sync, target, Index, Vault};
+use notify::Watcher;
 use std::{
     collections::BTreeMap,
     fs,
@@ -14,6 +15,14 @@ use std::{
     },
     time::{Duration, Instant},
 };
+/// How long the user must stop typing or clicking before the open note is saved and synced.
+const PAUSE: Duration = Duration::from_secs(3);
+/// While the user stays away, sync this often to pick up changes from other computers.
+const IDLE_SYNC: Duration = Duration::from_secs(10);
+/// After a sync error, wait this long before trying again on its own.
+const ERROR_SYNC: Duration = Duration::from_secs(30);
+/// Wait for files that other programs write into the vault to settle before syncing them.
+const SETTLE: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(version)]
@@ -698,8 +707,21 @@ struct Notebook {
     last_sync: Option<Instant>,
     banner_off: bool,
     pending: Option<mpsc::Receiver<Result<sync::Summary>>>,
+    /// When the last sync pass started.
     last_auto_sync: Instant,
     close_after_sync: bool,
+    /// Sync as soon as the running pass, if any, has finished.
+    sync_wanted: bool,
+    /// The last keypress, click or scroll. Saving and syncing wait until the user pauses.
+    last_input: Instant,
+    /// Watches the vault folder for files that other programs add, change or delete.
+    watcher: Option<notify::RecommendedWatcher>,
+    watch_tried: bool,
+    fs_rx: Option<mpsc::Receiver<PathBuf>>,
+    /// When the watcher last reported a change the app didn't make itself.
+    fs_changed: Option<Instant>,
+    /// Every file in the vault with its hash, as of the last refresh or save.
+    files: Index,
     // windows
     palette: bool,
     pal_query: String,
@@ -779,6 +801,13 @@ impl Notebook {
             pending: None,
             last_auto_sync: Instant::now(),
             close_after_sync: false,
+            sync_wanted: false,
+            last_input: Instant::now(),
+            watcher: None,
+            watch_tried: false,
+            fs_rx: None,
+            fs_changed: None,
+            files: Index::new(),
             palette: false,
             pal_query: String::new(),
             pal_sel: 0,
@@ -813,6 +842,7 @@ impl Notebook {
         app.refresh()?;
         if sync::configured(&app.vault) {
             app.sync_state = SyncState::Idle;
+            app.sync_wanted = true;
         }
         app.banner_off = banner_flag(&app.vault.root).exists();
         // Restore the previous session for this vault.
@@ -855,12 +885,91 @@ impl Notebook {
         self.pending.is_some()
     }
     fn refresh(&mut self) -> Result<()> {
+        let files = index(&self.vault.root)?;
         let mut notes = BTreeMap::new();
-        for n in index(&self.vault.root)?.into_keys().filter(|n| n.ends_with(".md")) {
-            notes.insert(n.clone(), fs::read_to_string(target(&self.vault.root, &n)?)?);
+        for n in files.keys().filter(|n| n.ends_with(".md")) {
+            notes.insert(n.clone(), fs::read_to_string(target(&self.vault.root, n)?)?);
         }
         self.notes = notes;
+        self.files = files;
         Ok(())
+    }
+    /// Read the vault again after something else changed it, and show the open note's new
+    /// text unless it has unsaved edits.
+    fn reread(&mut self) -> Result<()> {
+        let active_name = self.doc.name.clone();
+        let active_hash = self.doc.saved.clone();
+        self.refresh()?;
+        if !active_name.is_empty() {
+            match self.notes.get(&active_name) {
+                Some(text) if digest(text.as_bytes()) != active_hash => {
+                    // Update the open note only when its file actually changed, without
+                    // stealing focus or switching views.
+                    if !self.doc.dirty {
+                        self.doc.text = text.clone();
+                        self.doc.saved = digest(text.as_bytes());
+                    }
+                }
+                None if !self.doc.saved.is_empty() => {
+                    self.tabs.retain(|t| t != &active_name);
+                    self.doc = Document::default();
+                    self.title.clear();
+                    self.pick = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    /// Start watching the vault folder, so files that other programs (or AI agents) add,
+    /// change or delete show up and sync without waiting.
+    fn watch(&mut self, ctx: &egui::Context) {
+        if std::mem::replace(&mut self.watch_tried, true) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            let Ok(ev) = res else { return };
+            if matches!(ev.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            for p in ev.paths {
+                let _ = tx.send(p);
+            }
+            ctx.request_repaint();
+        })
+        .and_then(|mut w| w.watch(&self.vault.root, notify::RecursiveMode::Recursive).map(|_| w));
+        match watcher {
+            Ok(w) => {
+                self.watcher = Some(w);
+                self.fs_rx = Some(rx);
+            }
+            Err(e) => self.log_line(format!("can't watch the vault folder for changes: {e}")),
+        }
+    }
+    /// Note watcher events that show a change the app hasn't seen yet. Its own saves and the
+    /// files a sync pass downloads are already in `files`, so they don't count.
+    fn outside_changes(&mut self) {
+        let Some(rx) = &self.fs_rx else { return };
+        let paths: std::collections::BTreeSet<PathBuf> = rx.try_iter().collect();
+        if paths.iter().any(|p| self.is_news(p)) {
+            self.fs_changed = Some(Instant::now());
+        }
+    }
+    fn is_news(&self, p: &Path) -> bool {
+        let Ok(rel) = p.strip_prefix(&self.vault.root) else { return false };
+        let Some(n) = rel.to_str().map(|s| s.replace(std::path::MAIN_SEPARATOR, "/")) else { return false };
+        // Hidden names hold the trash, sync state and half-written temporary files.
+        if n.is_empty() || n.split('/').any(|part| part.starts_with('.')) {
+            return false;
+        }
+        let inside = format!("{n}/");
+        match fs::metadata(p) {
+            Ok(m) if m.is_dir() => index(p).map_or(true, |i| i.iter().any(|(k, h)| self.files.get(&format!("{inside}{k}")) != Some(h))),
+            Ok(_) => fs::read(p).map_or(true, |b| self.files.get(&n) != Some(&digest(&b))),
+            Err(_) => self.files.contains_key(&n) || self.files.keys().any(|k| k.starts_with(&inside)),
+        }
     }
     fn load(&mut self, n: String) -> Result<()> {
         let path = target(&self.vault.root, &n)?;
@@ -904,7 +1013,6 @@ impl Notebook {
         Ok(())
     }
     fn rename_to(&mut self, to: String) -> Result<()> {
-        ensure!(!self.busy(), "Wait for sync to finish, then rename");
         let to = note_name(&to);
         if to == self.doc.name {
             return Ok(());
@@ -953,6 +1061,7 @@ impl Notebook {
         atomic(&self.checked_path()?, self.doc.text.as_bytes())?;
         self.notes.insert(self.doc.name.clone(), self.doc.text.clone());
         self.doc.saved = digest(self.doc.text.as_bytes());
+        self.files.insert(self.doc.name.clone(), self.doc.saved.clone());
         self.doc.dirty = false;
         self.say("Saved");
         Ok(())
@@ -981,7 +1090,6 @@ impl Notebook {
             .collect()
     }
     fn delete_note(&mut self, name: &str) -> Result<()> {
-        ensure!(!self.busy(), "Wait for sync to finish, then delete");
         if self.doc.name != name {
             self.open(name.to_owned())?;
         }
@@ -1017,7 +1125,6 @@ impl Notebook {
         Ok(())
     }
     fn rename_folder(&mut self, from: &str, to: &str) -> Result<()> {
-        ensure!(!self.busy(), "Wait for sync to finish, then rename");
         let to = format!("{}/", to.trim().trim_matches('/'));
         ensure!(to != "/", "Enter a folder name");
         if to == from {
@@ -1069,11 +1176,24 @@ impl Notebook {
             self.log.remove(0);
         }
     }
+    /// Save the open note, then sync it right away (Ctrl+S, "Save now").
+    fn save_and_sync(&mut self, ctx: &egui::Context) -> Result<()> {
+        self.save()?;
+        if self.sync_state != SyncState::Off {
+            self.sync(ctx)?;
+        }
+        Ok(())
+    }
+    /// Save the open note and start a sync pass. If one is already running, another
+    /// starts as soon as it ends, so nothing saved meanwhile waits for the next pause.
     fn sync(&mut self, ctx: &egui::Context) -> Result<()> {
         if self.busy() {
+            self.sync_wanted = true;
             return Ok(());
         }
         self.save()?;
+        self.sync_wanted = false;
+        self.last_auto_sync = Instant::now();
         let vault = self.vault.clone();
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
@@ -1099,28 +1219,7 @@ impl Notebook {
             let _ = self.save();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        let active_name = self.doc.name.clone();
-        let active_hash = self.doc.saved.clone();
-        self.refresh()?;
-        if !active_name.is_empty() {
-            match self.notes.get(&active_name) {
-                Some(text) if digest(text.as_bytes()) != active_hash => {
-                    // Update the open note only when sync actually changed it, without
-                    // stealing focus or switching views.
-                    if !self.doc.dirty {
-                        self.doc.text = text.clone();
-                        self.doc.saved = digest(text.as_bytes());
-                    }
-                }
-                None if !self.doc.saved.is_empty() => {
-                    self.tabs.retain(|t| t != &active_name);
-                    self.doc = Document::default();
-                    self.title.clear();
-                    self.pick = None;
-                }
-                _ => {}
-            }
-        }
+        self.reread()?;
         match result {
             Ok(s) => {
                 if s.sent + s.received > 0 || s.conflicts > 0 {
@@ -1128,6 +1227,12 @@ impl Notebook {
                 }
                 self.sync_state = SyncState::Idle;
                 self.last_sync = Some(Instant::now());
+            }
+            Err(e) if e.downcast_ref::<sync::ChangedDuringSync>().is_some() => {
+                // Someone edited a file mid-pass. Try again once things settle.
+                self.log_line(format!("sync: {e}, trying again"));
+                self.sync_state = SyncState::Idle;
+                self.fs_changed = Some(Instant::now());
             }
             Err(e) => {
                 let m = format!("{e:#}");
@@ -1294,31 +1399,70 @@ impl eframe::App for Notebook {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)
             }
         }
-        // Autosave one second after typing stops.
-        if self.doc.dirty && !busy {
-            if let Some(t) = self.last_edit {
-                if t.elapsed() >= Duration::from_secs(1) {
-                    self.last_edit = None;
-                    if let Err(e) = self.save() {
-                        self.fail(e);
-                    }
-                } else {
-                    ctx.request_repaint_after(Duration::from_millis(250));
-                }
-            }
+        self.watch(ctx);
+        if !busy {
+            // A finished pass has refreshed `files`, so its own downloads don't count here.
+            self.outside_changes();
         }
-        // Automatic sync: every 5 s, backing off to 30 s after an error.
-        if self.sync_state != SyncState::Off && !busy {
-            let every = if matches!(self.sync_state, SyncState::Error(_)) { 30 } else { 5 };
-            let every = Duration::from_secs(every);
-            if !self.doc.dirty && self.last_auto_sync.elapsed() >= every {
-                self.last_auto_sync = Instant::now();
-                if let Err(e) = self.sync(ctx) {
+        // Saving and syncing wait while the user is typing or clicking, and happen once
+        // they pause. That keeps a pass from running underneath every keystroke.
+        let acted = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. }
+                )
+            })
+        });
+        if acted {
+            self.last_input = Instant::now();
+        }
+        let quiet = self.last_input.elapsed();
+        let paused = quiet >= PAUSE;
+        let mut wake: Option<Duration> = None;
+        let mut soon = |d: Duration| wake = Some(wake.map_or(d, |w| w.min(d)));
+        if self.doc.dirty {
+            if paused {
+                if let Err(e) = self.save() {
                     self.fail(e);
                 }
             } else {
-                ctx.request_repaint_after(every.saturating_sub(self.last_auto_sync.elapsed()).max(Duration::from_millis(50)));
+                soon(PAUSE - quiet);
             }
+        }
+        // Files that other programs wrote into the vault: show them, then sync them.
+        if let Some(t) = self.fs_changed.filter(|_| !busy) {
+            if t.elapsed() >= SETTLE {
+                self.fs_changed = None;
+                if let Err(e) = self.reread() {
+                    self.fail(e);
+                }
+                if self.sync_state != SyncState::Off {
+                    self.sync_wanted = true;
+                }
+            } else {
+                soon(SETTLE - t.elapsed());
+            }
+        }
+        if self.sync_state != SyncState::Off && !busy {
+            let error = matches!(self.sync_state, SyncState::Error(_));
+            let since = self.last_auto_sync.elapsed();
+            let every = if error { ERROR_SYNC } else { IDLE_SYNC };
+            // One pass when a pause begins, then every few seconds while it lasts.
+            let pause_began = self.last_auto_sync < self.last_input + PAUSE;
+            let due = self.sync_wanted || (paused && ((pause_began && !error) || since >= every));
+            if due {
+                if let Err(e) = self.sync(ctx) {
+                    self.fail(e);
+                }
+            } else if paused {
+                soon(every.saturating_sub(since));
+            } else {
+                soon(PAUSE - quiet);
+            }
+        }
+        if let Some(d) = wake {
+            ctx.request_repaint_after(d.max(Duration::from_millis(50)));
         }
         // Remember the session whenever it changes.
         let s = self.session();
@@ -1368,7 +1512,7 @@ impl eframe::App for Notebook {
             self.view = if self.view == View::Graph { View::Edit } else { View::Graph }
         }
         if k_save {
-            result = self.save()
+            result = self.save_and_sync(ctx)
         }
         if k_close && !self.doc.name.is_empty() {
             let tab = self.doc.name.clone();
@@ -1911,8 +2055,8 @@ impl eframe::App for Notebook {
                                 act = Some(Act::Duplicate(self.doc.name.clone()));
                                 ui.close_menu();
                             }
-                            if ui.button("Save now").on_hover_text("Notes also save a second after you stop typing").clicked() {
-                                result = self.save();
+                            if ui.button("Save now").on_hover_text("Save and sync now. Notes also save and sync when you pause for a few seconds").clicked() {
+                                result = self.save_and_sync(ctx);
                                 ui.close_menu();
                             }
                             if ui.button("Reload from disk").on_hover_text("Discard this editor buffer and read the file again").clicked() {
@@ -2384,7 +2528,7 @@ impl Notebook {
                             ("Ctrl+P, Ctrl+K", "Jump to note / command palette"),
                             ("Ctrl+G", "Graph view"),
                             ("Ctrl+W", "Close tab"),
-                            ("Ctrl+S", "Save now (notes also save after 1 s)"),
+                            ("Ctrl+S", "Save and sync now (notes also save when you pause for 3 s)"),
                             ("Ctrl+= / − / 0", "Zoom in / out / reset"),
                             ("[[", "Link another note"),
                             ("Esc", "Close search, palette or rename"),
@@ -2421,7 +2565,7 @@ impl Notebook {
             if *env {
                 ui.label(muted("Set by the EMERALD_SERVER, EMERALD_TOKEN and EMERALD_VAULT environment variables."));
             }
-            ui.label(muted("Changes sync automatically every few seconds while Emerald is open."));
+            ui.label(muted("Changes sync when you save, when you pause for a few seconds, and when files in the vault folder change."));
             ui.add_space(6.);
             ui.horizontal(|ui| {
                 if ui.add_enabled(!self.busy(), egui::Button::new("Sync now")).clicked() {
@@ -2530,7 +2674,7 @@ impl Notebook {
                         self.edit_server = false;
                         self.sync_state = SyncState::Idle;
                         self.last_sync = None;
-                        self.last_auto_sync = Instant::now() - Duration::from_secs(10);
+                        self.sync_wanted = true;
                         self.test_msg = None;
                         self.say("Sync connected");
                     }
@@ -2769,7 +2913,6 @@ impl Notebook {
         });
         if let Some(keep_mine) = choice {
             let r = (|| -> Result<()> {
-                ensure!(!self.busy(), "Wait for sync to finish, then try again");
                 self.save()?;
                 if keep_mine {
                     atomic(&target(&self.vault.root, &orig)?, mine.as_bytes())?;
@@ -2822,11 +2965,6 @@ impl Notebook {
             });
         });
         if go {
-            if self.busy() {
-                self.fail("Wait for sync to finish, then switch vaults");
-                self.vault_win = Some(path);
-                return;
-            }
             let p = PathBuf::from(path.trim());
             if let Err(e) = fs::create_dir_all(&p).map_err(Into::into).and_then(|_| self.switch_to(p, false)) {
                 self.fail(e);
@@ -2975,13 +3113,12 @@ fn scan_folder(root: &Path) -> Result<Scan> {
 impl Notebook {
     /// Open another vault in place of this one.
     fn switch_to(&mut self, p: PathBuf, sync_now: bool) -> Result<()> {
-        ensure!(!self.busy(), "Wait for sync to finish, then switch vaults");
         self.save()?;
         let mut nb = Notebook::new(p)?;
         nb.log = std::mem::take(&mut self.log);
         nb.show_log = self.show_log;
         if sync_now && nb.sync_state != SyncState::Off {
-            nb.last_auto_sync = Instant::now() - Duration::from_secs(60);
+            nb.sync_wanted = true;
         }
         nb.say("Vault opened");
         *self = nb;
