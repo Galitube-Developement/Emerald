@@ -91,7 +91,7 @@ On first launch Emerald asks how you want to start: with an empty vault, by **im
 - **New vault…** Creates an empty vault, optionally synced as a new server vault.
 - **Your vaults** lists every vault you've opened. Click **Open** to switch, or **Remove** to drop it from the list (its folder is kept).
 
-On the server each vault is a folder: `<server folder>/Vaults/<vault name>/…` with the vault's own subfolders inside. Every vault on one server shares the same token.
+Every vault is a full copy on **both** sides. On your computer it is an ordinary folder of `.md` files, so other programs (editors, Git, backup tools, scripts) can open and change it directly; Emerald syncs those changes too. On the server each vault is a folder: `<server folder>/Vaults/<vault name>/…` with the vault's own subfolders inside. Every vault on one server shares the same token.
 
 <a id="shortcuts"></a>
 

@@ -218,3 +218,42 @@ The unit runs `/usr/bin/emerald-server --folder /var/lib/emerald/vault` (the Deb
 ## Stop and restart
 
 Stop a foreground server with Ctrl+C. Restart it using the same token and folder. Clients store their sync URL and token in the current user's application configuration. The sync data is stored as ordinary files in the chosen server folder.
+
+## Update to a newer version
+
+Updating replaces only the `emerald-server` program. Your vaults stay as they are in the server folder, and clients keep their connection settings. As with any change, keep a recent backup of the server folder.
+
+**1. Check which version you have and which is newest.**
+
+| Platform | Installed version |
+|:--|:--|
+| Debian / Ubuntu | `dpkg-query -W emerald-server` |
+| macOS | `pkgutil --pkg-info dev.emerald.server` |
+| Windows | `(Get-Package "Emerald Server").Version` |
+| Any (versions after 2.1.0) | `emerald-server --version` |
+
+The newest release is shown on the [releases page](https://github.com/Galitube-Developement/Emerald/releases/latest). From a terminal:
+
+```sh
+curl -fsSI https://github.com/Galitube-Developement/Emerald/releases/latest | grep -i '^location'
+```
+
+**2. Stop the server.** Press Ctrl+C in its terminal, or for the systemd service run `sudo systemctl stop emerald-server`. On Windows:
+
+```powershell
+Stop-Process -Name emerald-server -ErrorAction SilentlyContinue
+```
+
+**3. Install the new version** by running the same commands as for a new install in [Install from a terminal](#install-from-a-terminal-headless-servers-ssh). They always download the newest release, and each installer replaces the old version:
+
+- Debian / Ubuntu: `apt-get` upgrades the package.
+- Other Linux: `install` overwrites `/usr/local/bin/emerald-server`.
+- macOS: the package installer replaces `/usr/local/bin/emerald-server`.
+- Windows: the MSI upgrades the existing installation in place.
+- Built from source: add `--force` to the `cargo install` command.
+
+To install a specific version instead of the newest, replace `releases/latest/download` with `releases/download/<tag>` in the commands, for example `releases/download/v2.1.0`.
+
+**4. Start the server again** with the same folder and token as before, or run `sudo systemctl start emerald-server`. Clients reconnect on their own within a few seconds.
+
+**5. Update the clients.** Install the new client package over the old one on each computer, from the [releases page](https://github.com/Galitube-Developement/Emerald/releases/latest). Vaults, notes and sync settings are kept. Update the server first: newer clients need a matching server for newer features (for example, named vaults need Emerald Server 2.1 or later), while older clients keep working with a newer server.
