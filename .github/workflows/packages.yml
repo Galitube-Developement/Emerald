@@ -133,10 +133,7 @@ jobs:
           # marker under "What's new" when it offers the update.
           {
             bash ../source/packaging/changelog.sh "$TAG" ../source/CHANGELOG.md
-            printf '
-<!-- end of changes -->
-
-'
+            printf '\n<!-- end of changes -->\n\n'
             echo "Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
           } > ../notes.md
           gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes-file ../notes.md
