@@ -1525,7 +1525,7 @@ struct Notebook {
     setup: Option<VaultSetup>,
     welcome: bool,
     tour: Option<usize>,
-    tour_rects: [Option<Rect>; 4],
+    tour_rects: [Option<Rect>; 5],
     settings: Option<Section>,
     edit_server: bool,
     server: String,
@@ -1630,7 +1630,7 @@ impl Notebook {
             setup: None,
             welcome: false,
             tour: None,
-            tour_rects: [None; 4],
+            tour_rects: [None; 5],
             settings: None,
             edit_server: false,
             server: String::new(),
@@ -4598,7 +4598,7 @@ impl Notebook {
     /// The first note in a new vault: opened right away so there's something to type into.
     fn write_welcome_note(&mut self) -> Result<()> {
         let name = "Welcome.md".to_owned();
-        let text = "Everything you write here is saved as a plain Markdown file, so other apps can open it too.\n\n## Try it\n\n- Type below this list. Notes save on their own.\n- Press Enter at the end of this line to add a bullet.\n- Type [[ to link a note, like [[Ideas]]. Clicking a link that doesn't exist yet creates it.\n- Press Ctrl+K to find a note or run any command.\n\n## Next\n\n- [ ] Rename this note by clicking its title\n- [ ] Create a note with Ctrl+N\n- [ ] Set up sync later in Settings, if you want these notes on another computer\n";
+        let text = "Everything you write here is saved as a plain Markdown file, so other apps can open it too.\n\n## Try it\n\n- Type below this list. Notes save on their own.\n- Press Enter at the end of this line to add a bullet.\n- Type two square brackets to link a note, like [[Ideas]]. Clicking a link to a note that doesn't exist yet creates it.\n- Press Ctrl+K to find a note or run any command.\n\n## Next\n\n- [ ] Rename this note by clicking its title\n- [ ] Create a note with Ctrl+N\n- [ ] Set up sync later in Settings, if you want these notes on another computer\n";
         atomic(&target(&self.vault.root, &name)?, text.as_bytes())?;
         self.refresh()?;
         self.open(name)
@@ -4612,18 +4612,21 @@ impl Notebook {
         }
         // Two tips, shown once a note is open, pointing at what they describe.
         const STEPS: [(&str, &str, usize); 2] = [
-            ("Just start typing", "Your note saves on its own. Type [[ to link another note; lists continue when you press Enter. Click the title to rename.", 2),
+            ("Just start typing", "Your note saves on its own. Type [[ to link another note; lists continue when you press Enter. Click the title to rename.", 4),
             ("Find anything", "Ctrl+K jumps to any note or runs any command. Your notes and folders are listed here; right-click one for more.", 1),
         ];
         let p = pal();
         let step = step.min(STEPS.len() - 1);
-        let target = self.tour_rects[STEPS[step].2].or(self.tour_rects[0]);
+        // Index 4 is "the editor" and needs no highlight.
+        let target = if STEPS[step].2 == 4 { None } else { self.tour_rects[STEPS[step].2].or(self.tour_rects[0]) };
         if let Some(r) = target {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("tour-spot")));
             painter.rect_stroke(r.shrink(2.), 8., egui::Stroke::new(2.5_f32, p.accent), egui::StrokeKind::Inside);
         }
         let screen = ctx.screen_rect();
         let pos = match (STEPS[step].2, target) {
+            // The writing tip sits in the editor's bottom corner, clear of the text.
+            (4, _) => Pos2::new(screen.right() - 340., screen.bottom() - 190.),
             (1, Some(r)) => Pos2::new((r.right() + 12.).min(screen.right() - 320.), r.top() + 60.),
             // Below the title, or inside the highlight when it fills the editor.
             (_, Some(r)) => Pos2::new((r.left() + 20.).min(screen.right() - 340.), if r.bottom() + 180. > screen.bottom() { r.top() + 20. } else { r.bottom() + 12. }),
