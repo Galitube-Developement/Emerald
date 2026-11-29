@@ -11,6 +11,9 @@ example `## 2.3.0`) in the commit that bumps the version.
 
 ## Unreleased
 
+## 2.3.1
+
+- The preview leaves out YAML front matter at the top of a note.
 - Preview beside the editor: the new button at the top of a note (or Ctrl+E) shows the rendered note next to the Markdown. It replaces live preview, which left many elements unformatted.
 
 ## 2.3.0
