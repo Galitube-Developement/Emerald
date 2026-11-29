@@ -326,10 +326,59 @@ fn vault_row(ui: &mut egui::Ui, path: &Path, current: bool) -> egui::Response {
     let icon = Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(16.));
     egui::Image::new(svg("folder")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
     ui.painter().text(Pos2::new(rect.left() + 34., rect.top() + 11.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14., egui::FontFamily::Name("bold".into())), p.text);
-    let shown = home_relative(path);
-    let galley = ui.painter().layout(shown, egui::FontId::proportional(11.5), p.muted, rect.width() - 44.);
+    // One line: drop leading characters until the end of the path (the part that differs) fits.
+    let mut shown = home_relative(path);
+    let font = egui::FontId::proportional(11.5);
+    let mut galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), p.muted);
+    while galley.size().x > rect.width() - 44. && shown.chars().count() > 8 {
+        shown = format!("…{}", shown.chars().skip(4).collect::<String>().trim_start_matches('…'));
+        galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), p.muted);
+    }
     ui.painter().galley(Pos2::new(rect.left() + 34., rect.top() + 20.), galley, p.muted);
     r.on_hover_text(path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+/// What the vault list shows about one vault, read once when the list opens.
+struct VaultInfo {
+    path: PathBuf,
+    notes: usize,
+    sync: Option<String>,
+}
+fn vault_info(path: &Path) -> VaultInfo {
+    let notes = walkdir::WalkDir::new(path)
+        .min_depth(1)
+        .into_iter()
+        .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "md"))
+        .take(100_000)
+        .count();
+    let sync = Vault::new(path.to_owned(), String::new()).ok().and_then(|v| sync::current(&v)).map(|(server, name, _)| {
+        let host = reqwest::Url::parse(&server).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or(server);
+        match name {
+            Some(n) => format!("syncs \"{n}\" on {host}"),
+            None => format!("syncs with {host}"),
+        }
+    });
+    VaultInfo { path: path.to_owned(), notes, sync }
+}
+/// A vault as a card: name, folder, note count and whether it syncs.
+fn vault_card(ui: &mut egui::Ui, v: &VaultInfo, current: bool) -> egui::Response {
+    let p = pal();
+    let name = v.path.file_name().map_or_else(|| v.path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.), egui::Sense::click());
+    let fill = if current { p.sel } else if r.hovered() { p.hover } else { p.side };
+    ui.painter().rect(rect, 8., fill, egui::Stroke::new(1.0_f32, if current { p.accent } else { p.line }), egui::StrokeKind::Inside);
+    let icon = Rect::from_center_size(Pos2::new(rect.left() + 20., rect.center().y), Vec2::splat(18.));
+    egui::Image::new(svg("folder")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
+    ui.painter().text(Pos2::new(rect.left() + 40., rect.top() + 17.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14.5, egui::FontFamily::Name("bold".into())), p.text);
+    let status = format!("{} · {}{}", plural(v.notes, "note"), v.sync.as_deref().unwrap_or("not synced"), if current { " · open now" } else { "" });
+    ui.painter().text(Pos2::new(rect.left() + 40., rect.top() + 36.), egui::Align2::LEFT_CENTER, status, egui::FontId::proportional(12.), if v.sync.is_some() { p.accent } else { p.muted });
+    let galley = ui.painter().layout_no_wrap(home_relative(&v.path), egui::FontId::proportional(11.5), p.muted);
+    let w = galley.size().x;
+    if w < rect.width() - 260. {
+        ui.painter().galley(Pos2::new(rect.right() - 14. - w, rect.top() + 11.), galley, p.muted);
+    }
+    r.on_hover_text(v.path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// A path with the home folder written as `~`, so the part that matters fits.
 fn home_relative(path: &Path) -> String {
@@ -1607,6 +1656,8 @@ struct Notebook {
     pal_query: String,
     pal_sel: usize,
     vault_win: Option<String>,
+    /// The vault list's cards, read when it opens.
+    vault_infos: Option<Vec<VaultInfo>>,
     setup: Option<VaultSetup>,
     welcome: bool,
     tour: Option<usize>,
@@ -1714,6 +1765,7 @@ impl Notebook {
             pal_query: String::new(),
             pal_sel: 0,
             vault_win: None,
+            vault_infos: None,
             setup: None,
             welcome: false,
             tour: None,
@@ -3195,29 +3247,21 @@ impl eframe::App for Notebook {
                     let vname = self.vault.root.file_name().map_or(String::new(), |n| n.to_string_lossy().into());
                     let vaults: Vec<PathBuf> = self.prefs.recent.iter().skip(1).cloned().collect();
                     ui.menu_button(egui::RichText::new(format!("{vname} ⌄")).family(egui::FontFamily::Name("bold".into())).size(13.), |ui| {
-                        ui.label(muted(self.vault.root.display().to_string()));
-                        ui.separator();
-                        if ui.button("Open another vault…").clicked() {
-                            self.vault_win = Some(self.vault.root.display().to_string());
-                            ui.close_menu();
-                        }
-                        if ui.button("Import a folder…").clicked() {
-                            self.start_setup(SetupKind::Import);
-                            ui.close_menu();
-                        }
-                        if ui.button("Manage vaults…").clicked() {
-                            self.settings = Some(Section::Vaults);
-                            ui.close_menu();
-                        }
-                        if !vaults.is_empty() {
-                            ui.label(muted("Recent vaults"));
-                            for v in &vaults {
-                                if ui.button(v.display().to_string()).clicked() {
-                                    self.vault_win = Some(v.display().to_string());
-                                    ui.close_menu();
+                        ui.set_min_width(280.);
+                        vault_row(ui, &self.vault.root, true);
+                        for v in vaults.iter().filter(|v| v.is_dir()).take(6) {
+                            if vault_row(ui, v, false).clicked() {
+                                let v = v.clone();
+                                if let Err(e) = self.switch_to(v, false) {
+                                    self.fail(e);
                                 }
+                                ui.close_menu();
                             }
-                            ui.separator();
+                        }
+                        ui.separator();
+                        if ui.button("All vaults, new vault, import…").clicked() {
+                            self.vault_win = Some(String::new());
+                            ui.close_menu();
                         }
                         if ui.button("Reveal vault folder").clicked() {
                             reveal(&self.vault.root);
@@ -3863,7 +3907,7 @@ impl Notebook {
                 save_json(prefs_file(), &self.prefs);
             }
             "log" => self.show_log = true,
-            "vault" => self.vault_win = Some(self.vault.root.display().to_string()),
+            "vault" => self.vault_win = Some(String::new()),
             "vault-new" => self.start_setup(SetupKind::New),
             "vault-import" => self.start_setup(SetupKind::Import),
             "vault-server" => self.start_setup(SetupKind::Server),
@@ -4245,6 +4289,7 @@ impl Notebook {
         // Opening a vault setup window replaces Settings.
         self.settings = (open && self.setup.is_none()).then_some(section);
         if !open {
+            self.vault_infos = None;
             self.secret.clear();
             self.edit_server = false;
         }
@@ -4699,20 +4744,51 @@ impl Notebook {
         let mut keep = true;
         let mut go = false;
         let mut open_now: Option<PathBuf> = None;
+        let mut setup: Option<SetupKind> = None;
+        let mut remove: Option<PathBuf> = None;
         let p = pal();
         let missing = !path.trim().is_empty() && !Path::new(path.trim()).is_dir();
-        let (_, close) = dialog(ctx, "open-vault", "Open another vault", 480., true, |ui| {
-            let recent: Vec<PathBuf> = self.prefs.recent.iter().skip(1).filter(|v| v.is_dir()).cloned().collect();
-            if !recent.is_empty() {
-                ui.label(muted("Your vaults"));
-                for v in &recent {
-                    if vault_row(ui, v, false).clicked() {
-                        open_now = Some(v.clone());
+        if self.vault_infos.is_none() {
+            self.vault_infos = Some(self.prefs.recent.iter().filter(|v| v.is_dir()).map(|v| vault_info(v)).collect());
+        }
+        let infos = self.vault_infos.take().unwrap_or_default();
+        let (_, close) = dialog(ctx, "open-vault", "Your vaults", 560., true, |ui| {
+            ui.label(muted("Each vault is a folder of notes. Click one to switch to it; right-click for more."));
+            ui.add_space(6.);
+            egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
+                for v in &infos {
+                    let here = v.path == self.vault.root;
+                    let r = vault_card(ui, v, here);
+                    if r.clicked() && !here {
+                        open_now = Some(v.path.clone());
                     }
+                    r.context_menu(|ui| {
+                        if ui.button("Reveal in file manager").clicked() {
+                            reveal(&v.path);
+                            ui.close_menu();
+                        }
+                        if ui.button("Remove or delete…").clicked() {
+                            remove = Some(v.path.clone());
+                            ui.close_menu();
+                        }
+                    });
+                    ui.add_space(4.);
                 }
-                ui.add_space(8.);
-            }
-            ui.label(muted("Or open a folder"));
+            });
+            ui.add_space(8.);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("+ New vault…").clicked() {
+                    setup = Some(SetupKind::New);
+                }
+                if ui.button("Use a folder I have…").on_hover_text("Import a folder of Markdown or Obsidian notes").clicked() {
+                    setup = Some(SetupKind::Import);
+                }
+                if ui.button("Get one from my server…").clicked() {
+                    setup = Some(SetupKind::Server);
+                }
+            });
+            ui.add_space(8.);
+            ui.label(muted("Open any folder"));
             ui.horizontal(|ui| {
                 if ui.button("Browse…").clicked() {
                     if let Some(f) = pick_folder(&path) {
@@ -4720,30 +4796,33 @@ impl Notebook {
                         go = true;
                     }
                 }
-                let r = ui.add(egui::TextEdit::singleline(&mut path).hint_text(muted("/path/to/notes")).desired_width(ui.available_width()));
+                let r = ui.add(egui::TextEdit::singleline(&mut path).hint_text(muted("/path/to/notes")).desired_width(ui.available_width() - 70.));
                 go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !missing;
-            });
-            if missing {
-                ui.label(egui::RichText::new("This folder doesn't exist yet.").small().color(p.amber));
-            }
-            ui.add_space(6.);
-            ui.horizontal(|ui| {
                 if missing {
-                    if primary(ui, "Create folder and open").clicked() {
+                    if primary(ui, "Create").on_hover_text("Create this folder and open it as a vault").clicked() {
                         let d = PathBuf::from(path.trim());
                         match fs::create_dir_all(&d) {
                             Ok(()) => open_now = Some(d),
                             Err(e) => self.fail(e),
                         }
                     }
-                } else {
-                    go |= ui.add_enabled(!path.trim().is_empty(), egui::Button::new(egui::RichText::new("Open").color(Color32::WHITE).strong()).fill(p.accent)).clicked();
-                }
-                if ui.button("Cancel").clicked() {
-                    keep = false
+                } else if ui.add_enabled(!path.trim().is_empty() && Path::new(path.trim()) != self.vault.root, egui::Button::new("Open")).clicked() {
+                    go = true;
                 }
             });
+            if missing {
+                ui.label(egui::RichText::new("That folder doesn't exist yet. Create makes it and opens it.").small().color(p.amber));
+            }
         });
+        self.vault_infos = Some(infos);
+        if let Some(k) = setup {
+            keep = false;
+            self.start_setup(k);
+        }
+        if let Some(v) = remove {
+            keep = false;
+            self.ask_remove_vault(v);
+        }
         if go && !missing {
             open_now = Some(PathBuf::from(path.trim()));
         }
@@ -4753,6 +4832,9 @@ impl Notebook {
             }
         } else if keep && !close {
             self.vault_win = Some(path)
+        }
+        if self.vault_win.is_none() {
+            self.vault_infos = None;
         }
     }
 
@@ -4898,6 +4980,7 @@ fn scan_folder(root: &Path) -> Result<Scan> {
 impl Notebook {
     /// Open another vault in place of this one.
     fn switch_to(&mut self, p: PathBuf, sync_now: bool) -> Result<()> {
+        self.vault_infos = None;
         self.save()?;
         let mut nb = Notebook::new(p)?;
         nb.log = std::mem::take(&mut self.log);
@@ -5044,9 +5127,8 @@ impl Notebook {
     }
 
     fn vaults_section(&mut self, ui: &mut egui::Ui) {
-        let p = pal();
         ui.label(egui::RichText::new("This vault").strong());
-        ui.label(muted(self.vault.root.display().to_string()));
+        ui.label(muted(home_relative(&self.vault.root)));
         match sync::current(&self.vault) {
             Some((server, v, _)) => ui.label(muted(format!("Synced with {} on {server}", v.map(|v| format!("\"{v}\"")).unwrap_or_else(|| "the main vault".into())))),
             None => ui.label(muted("Not synced")),
@@ -5075,36 +5157,38 @@ impl Notebook {
                 self.start_setup(SetupKind::New);
             }
             if ui.button("Open a folder…").clicked() {
-                self.vault_win = Some(self.vault.root.display().to_string());
+                self.vault_win = Some(String::new());
             }
         });
         ui.add_space(10.);
         ui.label(egui::RichText::new("Your vaults").strong());
         let mut remove = None;
-        egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
-            for v in self.prefs.recent.clone() {
-                let here = v == self.vault.root;
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        let name = v.file_name().map_or_else(|| v.display().to_string(), |n| n.to_string_lossy().into_owned());
-                        ui.label(egui::RichText::new(name).color(if here { p.accent } else { p.text }));
-                        ui.label(egui::RichText::new(v.display().to_string()).small().color(p.muted));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if here {
-                            ui.label(muted("open"));
-                        } else {
-                            if ui.small_button("Remove…").on_hover_text("Remove from this list, or delete it from this computer").clicked() {
-                                remove = Some(v.clone());
-                            }
-                            if ui.small_button("Open").clicked() {
-                                self.vault_win = Some(v.display().to_string());
-                            }
-                        }
-                    });
-                });
+        if self.vault_infos.is_none() {
+            self.vault_infos = Some(self.prefs.recent.iter().filter(|v| v.is_dir()).map(|v| vault_info(v)).collect());
+        }
+        let infos = self.vault_infos.take().unwrap_or_default();
+        let mut switch = None;
+        for v in &infos {
+            let here = v.path == self.vault.root;
+            let r = vault_card(ui, v, here);
+            if r.clicked() && !here {
+                switch = Some(v.path.clone());
             }
-        });
+            r.context_menu(|ui| {
+                if ui.button("Remove or delete…").clicked() {
+                    remove = Some(v.path.clone());
+                    ui.close_menu();
+                }
+            });
+            ui.add_space(4.);
+        }
+        self.vault_infos = Some(infos);
+        if let Some(v) = switch {
+            self.vault_infos = None;
+            if let Err(e) = self.switch_to(v, false) {
+                self.fail(e);
+            }
+        }
         if let Some(v) = remove {
             self.ask_remove_vault(v);
         }
