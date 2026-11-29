@@ -51,7 +51,9 @@ fn main() -> eframe::Result<()> {
     let verbose = args.verbose;
     let first_run = args.vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
     let path = args.vault.unwrap_or_else(startup_vault);
-    let viewport = egui::ViewportBuilder::default().with_inner_size([1060., 720.]);
+    // On Linux the app ID (Wayland app_id, X11 WM_CLASS) must match the installed
+    // dev.emerald.Vault.desktop, or docks show a generic icon named "Unknown".
+    let viewport = egui::ViewportBuilder::default().with_inner_size([1060., 720.]).with_app_id("dev.emerald.Vault");
     // On macOS, the Dock icon comes from the app bundle's AppIcon.icns. Setting a
     // runtime window icon here overrides it with the generic window PNG in the Dock.
     #[cfg(not(target_os = "macos"))]

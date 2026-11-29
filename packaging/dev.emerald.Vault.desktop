@@ -4,4 +4,5 @@ Name=Emerald
 Exec=emerald
 Categories=Office;TextEditor;
 Terminal=false
-Icon=emerald
+Icon=dev.emerald.Vault
+StartupWMClass=dev.emerald.Vault

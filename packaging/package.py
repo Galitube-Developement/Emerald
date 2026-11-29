@@ -28,9 +28,10 @@ def package(binary, stage):
             apps = stage / "usr/share/applications"
             apps.mkdir(parents=True)
             shutil.copy2(root / "packaging/dev.emerald.Vault.desktop", apps)
-            icons = stage / "usr/share/icons/hicolor/256x256/apps"
-            icons.mkdir(parents=True)
-            shutil.copy2(root / "assets/emerald-256.png", icons / "emerald.png")
+            for size in (48, 64, 128, 256, 512):
+                icons = stage / f"usr/share/icons/hicolor/{size}x{size}/apps"
+                icons.mkdir(parents=True)
+                shutil.copy2(root / f"assets/emerald-{size}.png", icons / "dev.emerald.Vault.png")
         meta = stage / "DEBIAN"
         meta.mkdir()
         arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
