@@ -91,6 +91,8 @@ pub struct Scan {
     pub unreadable: std::collections::BTreeSet<String>,
     /// One line per file that was left out, and why.
     pub problems: Vec<String>,
+    /// Every folder in the vault, as `Projects/2026/`, so empty ones can be shown too.
+    pub dirs: std::collections::BTreeSet<String>,
 }
 /// Like [`index`], but a file that can't be read or synced is reported and skipped instead
 /// of failing the whole vault. A folder that can't be listed still fails, because its files
@@ -104,6 +106,9 @@ pub fn scan(root: &Path) -> Result<Scan> {
     {
         let e = entry?;
         if e.file_type().is_dir() {
+            if let Some(d) = e.path().strip_prefix(root).ok().and_then(|r| r.to_str()) {
+                out.dirs.insert(format!("{}/", d.replace(std::path::MAIN_SEPARATOR, "/")));
+            }
             continue;
         }
         let rel = e.path().strip_prefix(root)?;

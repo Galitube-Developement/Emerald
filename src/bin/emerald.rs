@@ -288,6 +288,56 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = pal();
     ui.add(egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong()).fill(p.accent))
 }
+/// A dialog that dims the window behind it. Esc, its × button and, when `outside` is set,
+/// a click beside it close it: the second value says it should close. Wider dialogs shrink
+/// to fit the window.
+fn dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, outside: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> (R, bool) {
+    let p = pal();
+    let screen = ctx.screen_rect();
+    let w = width.min(screen.width() - 48.).max(240.);
+    let area = egui::Modal::default_area(egui::Id::new(id)).anchor(egui::Align2::CENTER_TOP, [0., (screen.height() * 0.09).clamp(24., 90.)]);
+    let frame = egui::Frame::window(&ctx.style()).fill(p.bg).inner_margin(egui::Margin::symmetric(18, 14)).corner_radius(10);
+    let mut x = false;
+    let m = egui::Modal::new(egui::Id::new(id)).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(if IS_LIGHT.load(Ordering::Relaxed) { 70 } else { 120 })).show(ctx, |ui| {
+        ui.set_width(w);
+        ui.set_max_height(screen.height() - 140.);
+        if !title.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(title).size(16.).family(egui::FontFamily::Name("bold".into())).color(p.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    x = ib(ui, "close", "Close (Esc)", false).clicked();
+                });
+            });
+            ui.add_space(6.);
+        }
+        add(ui)
+    });
+    let esc = m.is_top_modal && !m.any_popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    (m.inner, x || esc || (outside && m.backdrop_response.clicked()))
+}
+/// A vault as people know it: its name in bold, the folder in small text beside it.
+fn vault_row(ui: &mut egui::Ui, path: &Path, current: bool) -> egui::Response {
+    let p = pal();
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.), egui::Sense::click());
+    if r.hovered() || current {
+        ui.painter().rect_filled(rect, 6., if current { p.sel } else { p.hover });
+    }
+    let icon = Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(16.));
+    egui::Image::new(svg("folder")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
+    ui.painter().text(Pos2::new(rect.left() + 34., rect.top() + 11.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14., egui::FontFamily::Name("bold".into())), p.text);
+    let shown = home_relative(path);
+    let galley = ui.painter().layout(shown, egui::FontId::proportional(11.5), p.muted, rect.width() - 44.);
+    ui.painter().galley(Pos2::new(rect.left() + 34., rect.top() + 20.), galley, p.muted);
+    r.on_hover_text(path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+/// A path with the home folder written as `~`, so the part that matters fits.
+fn home_relative(path: &Path) -> String {
+    match dirs::home_dir().and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
 fn muted(t: impl Into<String>) -> egui::RichText {
     egui::RichText::new(t.into()).color(pal().muted)
 }
@@ -1284,6 +1334,14 @@ struct Tree {
     files: Vec<(String, String)>,
 }
 impl Tree {
+    /// A folder with nothing in it yet (`rest` like `Projects/2026/`).
+    fn add_dir(&mut self, rest: &str) {
+        if let Some((d, r)) = rest.split_once('/') {
+            if !d.is_empty() {
+                self.dirs.entry(d.to_owned()).or_default().add_dir(r);
+            }
+        }
+    }
     fn add(&mut self, full: &str, rest: &str) {
         match rest.split_once('/') {
             Some((d, r)) => self.dirs.entry(d.to_owned()).or_default().add(full, r),
@@ -1363,7 +1421,7 @@ impl Tree {
                 }
                 pick(ui, "Reveal in file manager", Act::Reveal(full.clone()));
                 ui.separator();
-                if ui.button(egui::RichText::new("Delete…").color(pal().red)).clicked() {
+                if ui.button(egui::RichText::new("Move to Trash").color(pal().red)).clicked() {
                     *act = Some(Act::Delete(full.clone()));
                     ui.close_menu();
                 }
@@ -1375,6 +1433,8 @@ impl Tree {
 struct Notebook {
     vault: Vault,
     notes: BTreeMap<String, String>,
+    /// Every folder in the vault, empty ones included, as `Projects/2026/`.
+    folders: std::collections::BTreeSet<String>,
     doc: Document,
     tabs: Vec<String>,
     /// Notes opened most recently, newest first.
@@ -1416,6 +1476,8 @@ struct Notebook {
     status_err: bool,
     status_at: Instant,
     undo: Option<(String, PathBuf, Instant)>,
+    /// How many notes linked to the note in the undo toast.
+    undo_links: usize,
     log: Vec<String>,
     show_log: bool,
     // sync
@@ -1504,6 +1566,7 @@ impl Notebook {
             doc: Default::default(),
             tabs: Vec::new(),
             recent: Vec::new(),
+            folders: Default::default(),
             view: View::Edit,
             sidebar: true,
             sort: SortMode::NameAsc,
@@ -1533,6 +1596,7 @@ impl Notebook {
             status_err: false,
             status_at: Instant::now(),
             undo: None,
+            undo_links: 0,
             log: Vec::new(),
             show_log: false,
             sync_state: SyncState::Off,
@@ -1658,6 +1722,7 @@ impl Notebook {
         self.notes = notes;
         self.times = times;
         self.files = scan.files;
+        self.folders = scan.dirs;
         self.report_skipped(scan.problems);
         Ok(())
     }
@@ -1806,8 +1871,7 @@ impl Notebook {
         };
         let p = pal();
         let downloading = self.update_job.is_some();
-        let mut open = true;
-        egui::Window::new("Update available").open(&mut open).collapsible(false).resizable(false).default_width(420.).anchor(egui::Align2::CENTER_TOP, [0., 90.]).show(ctx, |ui| {
+        let (_, close) = dialog(ctx, "update", "Update available", 440., !downloading, |ui| {
             ui.heading(format!("Emerald {} is available", rel.version));
             ui.label(muted(format!("You have version {}.", env!("CARGO_PKG_VERSION"))));
             if !rel.notes.trim().is_empty() {
@@ -1867,7 +1931,7 @@ impl Notebook {
                 }
             });
         });
-        if !open {
+        if close && !downloading {
             self.update_prompt = false;
         }
     }
@@ -2789,9 +2853,15 @@ impl eframe::App for Notebook {
                                 if n.is_empty() {
                                     self.folder_err = Some("Type a folder name first.".into());
                                 } else {
-                                    // Folders exist through their notes: create one inside and name it.
-                                    want_new = Some(format!("{n}/"));
-                                    keep = false;
+                                    match target(&self.vault.root, n).and_then(|d| fs::create_dir_all(&d).map_err(Into::into)) {
+                                        Ok(()) => {
+                                            self.folders.insert(format!("{n}/"));
+                                            self.closed.remove(&format!("{n}/"));
+                                            self.say(format!("Created folder {n}. Right-click it to add a note."));
+                                            keep = false;
+                                        }
+                                        Err(e) => self.folder_err = Some(friendly(&e)),
+                                    }
                                 }
                             }
                         }));
@@ -2813,6 +2883,9 @@ impl eframe::App for Notebook {
                             let mut tree = Tree::default();
                             for n in self.notes.keys() {
                                 tree.add(n, n);
+                            }
+                            for d in &self.folders {
+                                tree.add_dir(d);
                             }
                             if !self.doc.name.is_empty() && !self.notes.contains_key(&self.doc.name) {
                                 tree.add(&self.doc.name, &self.doc.name);
@@ -2988,7 +3061,7 @@ impl eframe::App for Notebook {
                         }
                     }
                 });
-        } else if !self.doc.name.is_empty() && !self.hide_links && self.view != View::Graph {
+        } else if !self.doc.name.is_empty() && !self.hide_links && !backlinks.is_empty() && self.view != View::Graph {
             egui::SidePanel::right("backlinks")
                 .default_width(210.)
                 .width_range(160.0..=360.)
@@ -3207,7 +3280,8 @@ impl eframe::App for Notebook {
                 }
                 let col = if self.prefs.full_width { f32::INFINITY } else { READABLE };
                 centered(ui, col, |ui| {
-                    if self.sync_state == SyncState::Off && !self.banner_off {
+                    // Ask about sync only once someone has a real collection of notes.
+                    if self.sync_state == SyncState::Off && !self.banner_off && self.notes.len() >= 10 {
                         ui.horizontal(|ui| {
                             ui.label(muted("Want these notes on another device?"));
                             if ui.link("Set up sync").clicked() {
@@ -3310,12 +3384,12 @@ impl eframe::App for Notebook {
                                     ui.close_menu();
                                 }
                                 ui.separator();
-                                if ui.button(egui::RichText::new("Delete…").color(p.red)).clicked() {
+                                if ui.button(egui::RichText::new("Move to Trash").color(p.red)).clicked() {
                                     self.confirm_delete = Some(self.doc.name.clone());
                                     ui.close_menu();
                                 }
                             });
-                            if self.hide_links && ui.button(format!("Linked from {}", backlinks.len())).on_hover_text("Show the notes that link here").clicked() {
+                            if self.hide_links && !backlinks.is_empty() && ui.button(format!("Linked from {}", backlinks.len())).on_hover_text("Show the notes that link here").clicked() {
                                 self.hide_links = false;
                             }
                         });
@@ -3430,9 +3504,8 @@ impl eframe::App for Notebook {
         self.setup_window(ctx);
         self.tour_window(ctx, &mut result);
         if self.show_log {
-            let mut win = true;
-            egui::Window::new("Log").open(&mut win).default_size([480., 260.]).show(ctx, |ui| {
-                egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+            let (_, close) = dialog(ctx, "log", "Log", 620., true, |ui| {
+                egui::ScrollArea::vertical().max_height(360.).stick_to_bottom(true).show(ui, |ui| {
                     if self.log.is_empty() {
                         ui.label(muted("Nothing logged yet."));
                     }
@@ -3441,7 +3514,7 @@ impl eframe::App for Notebook {
                     }
                 });
             });
-            self.show_log = win;
+            self.show_log = !close;
         }
         if let Err(e) = result {
             self.fail(e);
@@ -3932,17 +4005,18 @@ impl Notebook {
             return;
         };
         let p = pal();
-        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape)) || ctx.memory(|m| m.focused().is_some());
-        let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.bg);
+        // Esc closes Settings unless a field is being typed in or a dialog sits on top of it.
+        let on_top = self.compare.is_none() && !self.show_log;
+        let mut open = !(on_top && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || ctx.memory(|m| m.focused().is_some());
+        let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.bg).corner_radius(10);
         const NAV: f32 = 176.;
-        let (w, h) = (780., 540.);
-        egui::Window::new("Settings")
-            .title_bar(false)
-            .resizable(false)
-            .collapsible(false)
+        let screen = ctx.screen_rect();
+        let (w, h) = (780_f32.min(screen.width() - 32.), 540_f32.min(screen.height() - 72.));
+        let area = egui::Modal::default_area(egui::Id::new("settings")).anchor(egui::Align2::CENTER_TOP, [0., (screen.height() - h - 30.).clamp(16., 48.)]);
+        let modal = egui::Modal::new(egui::Id::new("settings"))
+            .area(area)
             .frame(frame)
-            .fixed_size([w, h])
-            .anchor(egui::Align2::CENTER_TOP, [0., 48.])
+            .backdrop_color(Color32::from_black_alpha(if IS_LIGHT.load(Ordering::Relaxed) { 70 } else { 120 }))
             .show(ctx, |ui| {
                 let full = Rect::from_min_size(ui.max_rect().min, Vec2::new(w, h));
                 ui.allocate_rect(full, egui::Sense::hover());
@@ -4073,6 +4147,9 @@ impl Notebook {
                     });
                 });
             });
+        if on_top && modal.backdrop_response.clicked() {
+            open = false;
+        }
         // Opening a vault setup window replaces Settings.
         self.settings = (open && self.setup.is_none()).then_some(section);
         if !open {
@@ -4238,39 +4315,18 @@ impl Notebook {
 
     /// Delete confirmation, move-to-folder and folder rename prompts.
     fn prompts(&mut self, ctx: &egui::Context, result: &mut Result<()>, backlinks_cur: &[String]) {
-        let p = pal();
-        if let Some(name) = self.confirm_delete.clone() {
-            let linked = if name == self.doc.name { backlinks_cur.to_vec() } else { self.backlinks_of(&name) };
-            let mut close = false;
-            let m = egui::Modal::new(egui::Id::new("delete")).show(ctx, |ui| {
-                ui.set_width(340.);
-                ui.heading(format!("Delete \"{}\"?", leaf(&name)));
-                ui.add_space(4.);
-                ui.label("It moves to the Trash, where you can restore it later.");
-                if !linked.is_empty() {
-                    ui.label(egui::RichText::new(format!("{} {} to it: {}.", plural(linked.len(), "note"), if linked.len() == 1 { "links" } else { "link" }, linked.iter().map(|n| leaf(n)).collect::<Vec<_>>().join(", "))).color(p.amber));
-                }
-                ui.add_space(8.);
-                ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new("Move to Trash").color(Color32::WHITE)).fill(p.red)).clicked() {
-                        if let Err(e) = self.delete_note(&name) {
-                            *result = Err(e);
-                        }
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            });
-            if close || m.should_close() {
-                self.confirm_delete = None;
+        // Deleting is safe without asking: the note goes to the Trash and the toast offers Undo.
+        if let Some(name) = self.confirm_delete.take() {
+            let linked = if name == self.doc.name { backlinks_cur.len() } else { self.backlinks_of(&name).len() };
+            match self.delete_note(&name) {
+                Ok(()) => self.undo_links = linked,
+                Err(e) => *result = Err(e),
             }
         }
         if let Some((note, mut folder)) = self.move_win.take() {
             let mut keep = true;
             let mut go = false;
-            egui::Window::new("Move note").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0., 120.]).show(ctx, |ui| {
+            let (_, close) = dialog(ctx, "move", "Move note", 420., true, |ui| {
                 ui.label(format!("Move \"{}\" to folder", leaf(&note)));
                 let r = ui.add(egui::TextEdit::singleline(&mut folder).hint_text(muted("Folder, e.g. Projects/2026 (empty = top level)")).desired_width(320.));
                 r.request_focus();
@@ -4288,11 +4344,12 @@ impl Notebook {
                 }
                 ui.horizontal(|ui| {
                     go |= primary(ui, "Move").clicked();
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button("Cancel").clicked() {
                         keep = false
                     }
                 });
             });
+            keep &= !close;
             if go {
                 let f = folder.trim().trim_matches('/');
                 let to = if f.is_empty() { format!("{}.md", leaf(&note)) } else { format!("{f}/{}.md", leaf(&note)) };
@@ -4307,18 +4364,19 @@ impl Notebook {
         if let Some((from, mut to)) = self.folder_rename.take() {
             let mut keep = true;
             let mut go = false;
-            egui::Window::new("Rename folder").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0., 120.]).show(ctx, |ui| {
+            let (_, close) = dialog(ctx, "rename-folder", "Rename folder", 380., true, |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut to).desired_width(300.));
                 r.request_focus();
                 go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.label(muted("Notes inside move with it. Links to them are not rewritten."));
+                ui.label(muted("Notes inside move with it. Short links like [[Note]] keep working; full paths are not rewritten."));
                 ui.horizontal(|ui| {
                     go |= primary(ui, "Rename").clicked();
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if ui.button("Cancel").clicked() {
                         keep = false
                     }
                 });
             });
+            keep &= !close;
             if go {
                 if let Err(e) = self.rename_folder(&from, &to) {
                     *result = Err(e);
@@ -4343,6 +4401,9 @@ impl Notebook {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(format!("Moved \"{}\" to Trash", leaf(&name)));
+                    if self.undo_links > 0 {
+                        ui.label(egui::RichText::new(format!("· {} {} to it", plural(self.undo_links, "note"), if self.undo_links == 1 { "links" } else { "link" })).color(p.amber));
+                    }
                     if ui.add(egui::Button::new(egui::RichText::new("Undo").strong().color(p.accent))).clicked() {
                         self.undo = None;
                         if let Err(e) = self.restore(&name, &from) {
@@ -4366,8 +4427,7 @@ impl Notebook {
         let mut items: Vec<String> = fs::read_dir(&dir).map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
         items.sort();
         items.reverse();
-        let mut open = true;
-        egui::Window::new("Trash").open(&mut open).default_width(560.).show(ctx, |ui| {
+        let (_, close) = dialog(ctx, "trash", "Trash", 580., true, |ui| {
             if items.is_empty() {
                 ui.label(muted("Trash is empty."));
             }
@@ -4404,7 +4464,10 @@ impl Notebook {
                 }
             });
         });
-        self.trash = open;
+        if close {
+            self.trash = false;
+            self.trash_confirm = None;
+        }
     }
 
     fn compare_window(&mut self, ctx: &egui::Context, result: &mut Result<()>) {
@@ -4417,9 +4480,8 @@ impl Notebook {
         };
         let theirs = self.notes.get(&orig).cloned().unwrap_or_default();
         let mine = self.notes.get(&copy).cloned().unwrap_or_default();
-        let mut open = true;
         let mut choice: Option<bool> = None;
-        egui::Window::new(format!("Conflict: {}", stem(&orig))).open(&mut open).default_size([760., 440.]).show(ctx, |ui| {
+        let (_, close) = dialog(ctx, "compare", &format!("Conflict: {}", stem(&orig)), 900., false, |ui| {
             ui.label(muted("The server's version kept the note's name. Your edit was saved as a copy."));
             ui.columns(2, |cols| {
                 for (ui, (title, text)) in cols.iter_mut().zip([("Server version", &theirs), ("Your version (copy)", &mine)]) {
@@ -4464,7 +4526,7 @@ impl Notebook {
                 *result = Err(e);
             }
             self.compare = None;
-        } else if !open {
+        } else if close {
             self.compare = None;
         }
     }
@@ -4475,88 +4537,116 @@ impl Notebook {
         };
         let mut keep = true;
         let mut go = false;
-        egui::Window::new("Open another vault").collapsible(false).anchor(egui::Align2::CENTER_TOP, [0., 100.]).show(ctx, |ui| {
-            ui.label("Folder to use as a vault (created if it doesn't exist)");
-            let r = ui.add(egui::TextEdit::singleline(&mut path).desired_width(380.));
-            go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let recent: Vec<PathBuf> = self.prefs.recent.iter().skip(1).cloned().collect();
+        let mut open_now: Option<PathBuf> = None;
+        let p = pal();
+        let missing = !path.trim().is_empty() && !Path::new(path.trim()).is_dir();
+        let (_, close) = dialog(ctx, "open-vault", "Open another vault", 480., true, |ui| {
+            let recent: Vec<PathBuf> = self.prefs.recent.iter().skip(1).filter(|v| v.is_dir()).cloned().collect();
             if !recent.is_empty() {
-                ui.label(muted("Recent"));
-                for v in recent {
-                    if ui.selectable_label(path == v.display().to_string(), v.display().to_string()).clicked() {
-                        path = v.display().to_string();
+                ui.label(muted("Your vaults"));
+                for v in &recent {
+                    if vault_row(ui, v, false).clicked() {
+                        open_now = Some(v.clone());
                     }
                 }
+                ui.add_space(8.);
             }
+            ui.label(muted("Or open a folder"));
             ui.horizontal(|ui| {
-                go |= primary(ui, "Open").clicked();
+                if ui.button("Browse…").clicked() {
+                    if let Some(f) = pick_folder(&path) {
+                        path = f.display().to_string();
+                        go = true;
+                    }
+                }
+                let r = ui.add(egui::TextEdit::singleline(&mut path).hint_text(muted("/path/to/notes")).desired_width(ui.available_width()));
+                go |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !missing;
+            });
+            if missing {
+                ui.label(egui::RichText::new("This folder doesn't exist yet.").small().color(p.amber));
+            }
+            ui.add_space(6.);
+            ui.horizontal(|ui| {
+                if missing {
+                    if primary(ui, "Create folder and open").clicked() {
+                        let d = PathBuf::from(path.trim());
+                        match fs::create_dir_all(&d) {
+                            Ok(()) => open_now = Some(d),
+                            Err(e) => self.fail(e),
+                        }
+                    }
+                } else {
+                    go |= ui.add_enabled(!path.trim().is_empty(), egui::Button::new(egui::RichText::new("Open").color(Color32::WHITE).strong()).fill(p.accent)).clicked();
+                }
                 if ui.button("Cancel").clicked() {
                     keep = false
                 }
             });
         });
-        if go {
-            let p = PathBuf::from(path.trim());
-            if let Err(e) = fs::create_dir_all(&p).map_err(Into::into).and_then(|_| self.switch_to(p, false)) {
+        if go && !missing {
+            open_now = Some(PathBuf::from(path.trim()));
+        }
+        if let Some(d) = open_now {
+            if let Err(e) = self.switch_to(d, false) {
                 self.fail(e);
             }
-        } else if keep {
+        } else if keep && !close {
             self.vault_win = Some(path)
         }
     }
 
-    fn tour_window(&mut self, ctx: &egui::Context, result: &mut Result<()>) {
+    /// The first note in a new vault: opened right away so there's something to type into.
+    fn write_welcome_note(&mut self) -> Result<()> {
+        let name = "Welcome.md".to_owned();
+        let text = "Everything you write here is saved as a plain Markdown file, so other apps can open it too.\n\n## Try it\n\n- Type below this list. Notes save on their own.\n- Press Enter at the end of this line to add a bullet.\n- Type [[ to link a note, like [[Ideas]]. Clicking a link that doesn't exist yet creates it.\n- Press Ctrl+K to find a note or run any command.\n\n## Next\n\n- [ ] Rename this note by clicking its title\n- [ ] Create a note with Ctrl+N\n- [ ] Set up sync later in Settings, if you want these notes on another computer\n";
+        atomic(&target(&self.vault.root, &name)?, text.as_bytes())?;
+        self.refresh()?;
+        self.open(name)
+    }
+    fn tour_window(&mut self, ctx: &egui::Context, _result: &mut Result<()>) {
         let Some(step) = self.tour else {
             return;
         };
         if self.welcome || self.setup.is_some() {
             return;
         }
-        const STEPS: [(&str, &str); 4] = [
-            ("Switch views", "These icons open Files, Search, the Graph and today's Daily note. Settings and sync live at the bottom."),
-            ("Your notes", "Search is always at the top. New note and New folder are right below it. Right-click a note or folder for more."),
-            ("Write and link", "Click a note's title to rename it. Type [[ to link another note. Notes save on their own."),
-            ("Status bar", "Click the vault name to switch vaults. The right side shows whether sync is on."),
+        // Two tips, shown once a note is open, pointing at what they describe.
+        const STEPS: [(&str, &str, usize); 2] = [
+            ("Just start typing", "Your note saves on its own. Type [[ to link another note; lists continue when you press Enter. Click the title to rename.", 2),
+            ("Find anything", "Ctrl+K jumps to any note or runs any command. Your notes and folders are listed here; right-click one for more.", 1),
         ];
         let p = pal();
-        let target = self.tour_rects[step].or(self.tour_rects[0]);
+        let step = step.min(STEPS.len() - 1);
+        let target = self.tour_rects[STEPS[step].2].or(self.tour_rects[0]);
         if let Some(r) = target {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("tour-spot")));
             painter.rect_stroke(r.shrink(2.), 8., egui::Stroke::new(2.5_f32, p.accent), egui::StrokeKind::Inside);
         }
         let screen = ctx.screen_rect();
-        let pos = match (step, target) {
-            (0, Some(r)) | (1, Some(r)) => Pos2::new(r.right() + 12., r.top() + 60.),
+        let pos = match (STEPS[step].2, target) {
+            (1, Some(r)) => Pos2::new((r.right() + 12.).min(screen.right() - 320.), r.top() + 60.),
             // Below the title, or inside the highlight when it fills the editor.
-            (2, Some(r)) => Pos2::new((r.left() + 20.).min(screen.right() - 340.), if r.bottom() + 180. > screen.bottom() { r.top() + 20. } else { r.bottom() + 12. }),
-            (3, Some(r)) => Pos2::new(r.left() + 20., r.top() - 150.),
+            (_, Some(r)) => Pos2::new((r.left() + 20.).min(screen.right() - 340.), if r.bottom() + 180. > screen.bottom() { r.top() + 20. } else { r.bottom() + 12. }),
             _ => Pos2::new(60., 60.),
         };
         let mut next = Some(step);
         egui::Window::new(format!("tour{step}")).title_bar(false).resizable(false).fixed_pos(pos).fixed_size([300., 0.]).order(egui::Order::Foreground).show(ctx, |ui| {
-            ui.label(muted(format!("{} of 4", step + 1)));
+            ui.label(muted(format!("Tip {} of {}", step + 1, STEPS.len())));
             ui.label(egui::RichText::new(STEPS[step].0).strong().size(16.));
             ui.label(STEPS[step].1);
             ui.add_space(6.);
             ui.horizontal(|ui| {
-                if step == 3 {
-                    let label = if self.notes.is_empty() { "Create my first note" } else { "Done" };
-                    if primary(ui, label).clicked() {
+                if step + 1 == STEPS.len() {
+                    if primary(ui, "Got it").clicked() {
                         next = None;
-                        if self.notes.is_empty() {
-                            if let Err(e) = self.new_note("") {
-                                *result = Err(e);
-                            }
-                        }
+                        self.focus_editor = true;
                     }
                 } else if primary(ui, "Next").clicked() {
                     next = Some(step + 1);
                 }
-                if step > 0 && ui.button("Back").clicked() {
-                    next = Some(step - 1);
-                }
-                if ui.add(egui::Button::new(muted("Skip tour")).frame(false)).clicked() {
+                if step + 1 < STEPS.len() && ui.add(egui::Button::new(muted("Skip")).frame(false)).clicked() {
                     next = None;
+                    self.focus_editor = true;
                 }
             });
         });
@@ -4980,25 +5070,37 @@ impl Notebook {
             return;
         }
         let mut pick = None;
-        egui::Window::new("Welcome to Emerald").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0., 0.]).fixed_size([420., 0.]).show(ctx, |ui| {
-            ui.label("How do you want to start?");
-            ui.add_space(8.);
+        let p = pal();
+        let (_, close) = dialog(ctx, "welcome", "Welcome to Emerald", 440., false, |ui| {
+            ui.label(muted("Your notes are plain Markdown files in a folder on this computer."));
+            ui.add_space(10.);
             let mut choice = |ui: &mut egui::Ui, title: &str, text: &str, k: Option<SetupKind>, main: bool| {
-                let r = if main { primary(ui, title) } else { ui.button(title) };
-                if r.clicked() {
+                let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.), egui::Sense::click());
+                let fill = if main { p.accent } else if r.hovered() { p.hover } else { p.side };
+                ui.painter().rect(rect, 8., fill, egui::Stroke::new(1.0_f32, if main { p.accent } else { p.line }), egui::StrokeKind::Inside);
+                let (tc, sc) = if main { (Color32::WHITE, Color32::from_white_alpha(210)) } else { (p.text, p.muted) };
+                ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 17.), egui::Align2::LEFT_CENTER, title, egui::FontId::new(14.5, egui::FontFamily::Name("bold".into())), tc);
+                ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 36.), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.), sc);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     pick = Some(k);
                 }
-                ui.label(muted(text));
                 ui.add_space(6.);
             };
-            choice(ui, "Start with an empty vault", &format!("Notes go in {}.", self.vault.root.display()), None, true);
-            choice(ui, "Import an existing folder…", "Use a folder of Markdown notes from this computer. Emerald can upload it to your sync server.", Some(SetupKind::Import), false);
-            choice(ui, "Open a vault from my server…", "Download a vault you already keep on an Emerald Server.", Some(SetupKind::Server), false);
-            ui.label(egui::RichText::new("You can add more vaults later in Settings › Vaults.").small().color(pal().muted));
+            choice(ui, "Start writing", &format!("New notes are saved in {}", home_relative(&self.vault.root)), None, true);
+            choice(ui, "Use a folder I already have…", "Markdown or Obsidian notes; they stay where they are", Some(SetupKind::Import), false);
+            choice(ui, "Get my notes from my Emerald server…", "If you already sync on another computer", Some(SetupKind::Server), false);
         });
+        if close {
+            pick = Some(None);
+        }
         match pick {
             Some(None) => {
                 self.welcome = false;
+                if self.notes.is_empty() {
+                    if let Err(e) = self.write_welcome_note() {
+                        self.fail(e);
+                    }
+                }
                 self.tour = Some(0);
             }
             Some(Some(k)) => self.start_setup(k),
@@ -5054,7 +5156,7 @@ impl Notebook {
         let mut keep = true;
         let mut go = false;
         let mut refresh = false;
-        egui::Window::new(title).collapsible(false).resizable(false).default_width(460.).anchor(egui::Align2::CENTER_TOP, [0., 70.]).show(ctx, |ui| {
+        let (_, close) = dialog(ctx, "setup", title, 480., false, |ui| {
             ui.add_enabled_ui(!working, |ui| {
                 // ---- local folder
                 match st.kind {
@@ -5202,6 +5304,7 @@ impl Notebook {
                 }
             });
         });
+        keep &= !(close && !working);
         if refresh {
             st.remote = None;
             self.list_remote(&mut st);

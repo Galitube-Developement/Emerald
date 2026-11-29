@@ -195,7 +195,7 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
         .send()?
         .error_for_status()?
         .json()?;
-    let Scan { files: local, unreadable, problems } = scan(&v.root)?;
+    let Scan { files: local, unreadable, problems, .. } = scan(&v.root)?;
     let state = v.root.join(format!(
         ".emerald-sync-{}.json",
         digest(url.as_str().as_bytes())
