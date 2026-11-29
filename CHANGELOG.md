@@ -11,6 +11,8 @@ example `## 2.3.0`) in the commit that bumps the version.
 
 ## Unreleased
 
+## 2.3.0
+
 - The update window shows **What's new**: the changes in every release since your version.
 - New layout: sidebar tabs, a context panel, backlinks with the text around each link, and a graph coloured by folder.
 - Live-preview editing.
