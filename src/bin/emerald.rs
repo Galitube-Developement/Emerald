@@ -1260,6 +1260,47 @@ struct Prefs {
     /// Show Markdown source plainly in the editor, without highlighting.
     #[serde(default)]
     plain_editor: bool,
+    /// This computer serves vaults to the other devices while Emerald is open.
+    #[serde(default)]
+    host: Option<HostPrefs>,
+}
+/// Settings of the server built into the app ("This computer is the server").
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
+struct HostPrefs {
+    /// Where the served copy of the vaults is kept, apart from the vaults themselves.
+    folder: PathBuf,
+    token: String,
+    port: u16,
+}
+/// The running built-in server, shared by every vault opened in this window.
+static HOST: std::sync::Mutex<Option<(emerald::Vault, u16)>> = std::sync::Mutex::new(None);
+/// Start serving `h.folder` on every network interface, unless it already runs.
+fn start_host(h: &HostPrefs) -> Result<()> {
+    let mut slot = HOST.lock().unwrap();
+    if slot.as_ref().is_some_and(|(_, port)| *port == h.port) {
+        return Ok(());
+    }
+    let state = emerald::Vault::new(h.folder.clone(), h.token.clone())?;
+    let listener = std::net::TcpListener::bind(("0.0.0.0", h.port)).map_err(|e| anyhow::anyhow!("Couldn't use port {} for the built-in server: {e}", h.port))?;
+    listener.set_nonblocking(true)?;
+    let app = emerald::api().with_state(state.clone());
+    std::thread::Builder::new().name("built-in server".into()).spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio runtime");
+        rt.block_on(async move {
+            if let Ok(l) = tokio::net::TcpListener::from_std(listener) {
+                let _ = axum::serve(l, app).await;
+            }
+        });
+    })?;
+    *slot = Some((state, h.port));
+    Ok(())
+}
+/// This computer's address on the local network, as other devices would type it.
+fn lan_address() -> Option<std::net::IpAddr> {
+    // Connecting a UDP socket sends nothing; it only asks the OS which interface it would use.
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.168.255.255:9").or_else(|_| s.connect("10.255.255.255:9")).ok()?;
+    s.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
 }
 /// How the file tree and search results are ordered.
 #[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Clone, Copy)]
@@ -1674,6 +1715,15 @@ struct Notebook {
     trash: bool,
     trash_confirm: Option<String>,
     compare: Option<String>,
+    /// How to connect in Settings › Sync: 0 pairing code, 1 address and token, 2 built-in server.
+    sync_mode: u8,
+    pair_code: String,
+    /// Where the built-in server keeps its copy, while choosing it.
+    host_folder: String,
+    pair_rx: Option<mpsc::Receiver<Result<(String, Option<Vec<String>>)>>>,
+    /// A pairing code this device made for another one, and when.
+    issued: Option<(String, Instant)>,
+    issue_rx: Option<mpsc::Receiver<Result<String>>>,
     /// For each changed part in the conflict view: 0 other computer, 1 this one, 2 both.
     merge_picks: Vec<u8>,
     // graph
@@ -1782,6 +1832,12 @@ impl Notebook {
             trash: false,
             trash_confirm: None,
             compare: None,
+            sync_mode: 0,
+            pair_code: String::new(),
+            host_folder: String::new(),
+            pair_rx: None,
+            issued: None,
+            issue_rx: None,
             merge_picks: Vec::new(),
             gpos: BTreeMap::new(),
             gzoom: 1.,
@@ -1812,6 +1868,13 @@ impl Notebook {
             if let Some(a) = active {
                 app.load(a)?;
                 app.focus_editor = false;
+            }
+        }
+        // Serve vaults to the other devices again, if this computer is their server.
+        if let Some(h) = app.prefs.host.clone() {
+            if let Err(e) = start_host(&h) {
+                app.log_line(format!("built-in server: {e:#}"));
+                app.fail(format!("The built-in server couldn't start: {e}"));
             }
         }
         app.saved_session = app.session();
@@ -4295,6 +4358,159 @@ impl Notebook {
         }
     }
 
+    /// "This computer is the server": serve vaults to the other devices on this network.
+    fn host_section(&mut self, ui: &mut egui::Ui, result: &mut Result<()>) {
+        let p = pal();
+        let Some(h) = self.prefs.host.clone() else {
+            ui.label("Emerald keeps a second copy of your vaults in a folder on this computer and shares it with your other devices on the same network. They sync whenever this computer is on with Emerald open.");
+            ui.add_space(4.);
+            ui.label(egui::RichText::new("Works on your home or office network. To sync from anywhere, run emerald-server on an always-on machine instead (see SERVER_SETUP.md).").small().color(p.muted));
+            ui.add_space(8.);
+            ui.label("Keep the shared copy in");
+            if self.host_folder.is_empty() {
+                self.host_folder = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Emerald Server").display().to_string();
+            }
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.host_folder).desired_width(320.));
+                if ui.button("Browse…").clicked() {
+                    if let Some(f) = pick_folder(&self.host_folder) {
+                        self.host_folder = f.display().to_string();
+                    }
+                }
+            });
+            ui.label(egui::RichText::new("Use a folder of its own, not this vault's folder.").small().color(p.muted));
+            ui.add_space(8.);
+            if primary(ui, "Turn on and sync this vault").clicked() {
+                if let Err(e) = self.turn_on_host() {
+                    *result = Err(e);
+                }
+            }
+            return;
+        };
+        let lan = lan_address().map(|ip| format!("http://{ip}:{}", h.port));
+        ui.label(egui::RichText::new("● This computer is serving your vaults").color(p.accent).strong());
+        ui.label(muted(format!("Address for your other devices: {}", lan.as_deref().unwrap_or("(not on a network)"))));
+        ui.label(muted(format!("Shared copy: {}", home_relative(&h.folder))));
+        ui.add_space(6.);
+        let here = sync::current(&self.vault).is_some_and(|(srv, _, _)| srv.contains(&format!("127.0.0.1:{}", h.port)));
+        ui.horizontal(|ui| {
+            if !here && primary(ui, "Sync this vault through it").clicked() {
+                if let Err(e) = self.connect_to_host(&h) {
+                    *result = Err(e);
+                }
+            }
+            if ui.button("Add another device…").clicked() {
+                self.issue_code();
+            }
+            if ui.button("Turn off").on_hover_text("Stop offering vaults to other devices. The shared copy stays in its folder.").clicked() {
+                self.prefs.host = None;
+                save_json(prefs_file(), &self.prefs);
+                self.say("The built-in server stops when you close Emerald");
+            }
+        });
+        self.issued_box(ui);
+    }
+    fn turn_on_host(&mut self) -> Result<()> {
+        let folder = PathBuf::from(self.host_folder.trim());
+        ensure!(!folder.as_os_str().is_empty(), "Choose a folder for the shared copy");
+        let canon = fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+        ensure!(!canon.starts_with(&self.vault.root) && !self.vault.root.starts_with(&canon), "Choose a folder outside this vault for the shared copy");
+        let token = hex::encode(rand::random::<[u8; 24]>());
+        let mut last = None;
+        for port in 7878..7890 {
+            let h = HostPrefs { folder: folder.clone(), token: token.clone(), port };
+            match start_host(&h) {
+                Ok(()) => {
+                    self.prefs.host = Some(h.clone());
+                    save_json(prefs_file(), &self.prefs);
+                    return self.connect_to_host(&h);
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("No free port for the built-in server")))
+    }
+    /// Point this vault's sync at the built-in server, as a named vault called after its folder.
+    fn connect_to_host(&mut self, h: &HostPrefs) -> Result<()> {
+        let name = leaf_of(&self.vault.root);
+        let c = sync::Connection { server: format!("http://127.0.0.1:{}", h.port), token: h.token.clone(), vault: Some(name.clone()) };
+        sync::create_vault(&c.server, &c.token, &name)?;
+        sync::configure(&self.vault, c)?;
+        self.sync_state = SyncState::Idle;
+        self.last_sync = None;
+        self.sync_wanted = true;
+        self.say(format!("Syncing \"{name}\" through this computer"));
+        Ok(())
+    }
+    /// Make a pairing code for another device: from the built-in server directly, or by
+    /// asking the server this vault syncs with.
+    fn issue_code(&mut self) {
+        if let Some((state, _)) = HOST.lock().unwrap().as_ref() {
+            if sync::current(&self.vault).is_some_and(|(srv, _, _)| srv.starts_with("http://127.0.0.1:")) {
+                self.issued = Some((state.pairing.issue(), Instant::now()));
+                return;
+            }
+        }
+        let Some(c) = sync::connection(&self.vault) else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.issue_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(sync::issue_pair(&c));
+        });
+    }
+    /// The pairing code and address to type on the new device.
+    fn issued_box(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        if let Some(rx) = &self.issue_rx {
+            match rx.try_recv() {
+                Ok(Ok(code)) => {
+                    self.issued = Some((code, Instant::now()));
+                    self.issue_rx = None;
+                }
+                Ok(Err(e)) => {
+                    self.issue_rx = None;
+                    self.fail(friendly(&e));
+                }
+                Err(_) => {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                    ui.label(muted("Asking the server for a code…"));
+                }
+            }
+        }
+        let Some((code, at)) = self.issued.clone() else { return };
+        let left = emerald::PAIR_TTL.saturating_sub(at.elapsed());
+        if left.is_zero() {
+            self.issued = None;
+            return;
+        }
+        let server = sync::current(&self.vault).map(|c| c.0).unwrap_or_default();
+        let address = match (server.starts_with("http://127.0.0.1:"), lan_address()) {
+            (true, Some(ip)) => format!("http://{ip}:{}", server.rsplit(':').next().unwrap_or("7878")),
+            _ => server,
+        };
+        ui.add_space(8.);
+        egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.accent)).corner_radius(8).inner_margin(12).show(ui, |ui| {
+            ui.label(egui::RichText::new("On the new device, open Settings › Sync › Pair with a code and enter:").color(p.text));
+            ui.add_space(4.);
+            egui::Grid::new("pairing").num_columns(2).spacing([12., 6.]).show(ui, |ui| {
+                ui.label(muted("Address"));
+                ui.label(egui::RichText::new(&address).monospace().size(15.).color(p.text));
+                ui.end_row();
+                ui.label(muted("Code"));
+                ui.label(egui::RichText::new(&code).monospace().size(22.).strong().color(p.accent));
+                ui.end_row();
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button("Copy both").clicked() {
+                    ui.ctx().copy_text(format!("{address}  {code}"));
+                }
+                ui.label(egui::RichText::new(format!("Works once, for {} more min.", left.as_secs() / 60 + 1)).small().color(p.muted));
+            });
+        });
+        ui.ctx().request_repaint_after(Duration::from_secs(20));
+    }
     /// Show every problem with the sync form at once. True when there are none.
     fn show_problems(&mut self, problems: &[String]) -> bool {
         if problems.is_empty() {
@@ -4313,7 +4529,12 @@ impl Notebook {
                 _ => (format!("Synced {}", self.last_sync.map(ago).unwrap_or_else(|| "— waiting for first pass".into())), p.accent),
             };
             ui.label(egui::RichText::new(txt).color(col));
-            ui.label(format!("Server: {server}"));
+            let hosting = self.prefs.host.as_ref().filter(|h| server.contains(&format!("127.0.0.1:{}", h.port)));
+            match (hosting, lan_address()) {
+                (Some(h), Some(ip)) => ui.label(format!("Server: this computer · others connect to http://{ip}:{}", h.port)),
+                (Some(_), None) => ui.label("Server: this computer"),
+                _ => ui.label(format!("Server: {server}")),
+            };
             ui.label(format!("Server vault: {}", remote_vault.as_deref().unwrap_or("main vault")));
             if *env {
                 ui.label(muted("Set by the EMERALD_SERVER, EMERALD_TOKEN and EMERALD_VAULT environment variables."));
@@ -4347,6 +4568,10 @@ impl Notebook {
                     self.show_log = true;
                 }
             });
+            if !env && ui.button("Add another device…").on_hover_text("Get a one-time code to connect a phone, laptop or other computer").clicked() {
+                self.issue_code();
+            }
+            self.issued_box(ui);
             let conflicts = self.conflicts();
             if !conflicts.is_empty() {
                 ui.add_space(10.);
@@ -4364,20 +4589,82 @@ impl Notebook {
             return;
         }
         ui.label(egui::RichText::new("Keep this vault the same on several computers").strong());
-        ui.label(muted("Sync uses an Emerald Server that you run yourself. It keeps a copy of your notes as plain files."));
-        ui.add_space(4.);
-        ui.label(muted("1. Start emerald-server on the computer that will keep the shared copy (see SERVER_SETUP.md).\n2. Enter its address and the token it was started with.\n3. Press Test, then Connect."));
+        ui.label(muted("Your notes sync through an Emerald server that you own: this computer, or one that is always on."));
         ui.add_space(8.);
+        ui.horizontal(|ui| segmented(ui, &mut self.sync_mode, &[(0, "Pair with a code"), (2, "This computer is the server"), (1, "Address and token")]));
+        ui.add_space(10.);
+        if self.sync_mode == 2 {
+            self.host_section(ui, result);
+            return;
+        }
+        // Pairing: the address plus a one-time code; the token arrives by itself.
+        if let Some(rx) = &self.pair_rx {
+            if let Ok(r) = rx.try_recv() {
+                self.pair_rx = None;
+                match r {
+                    Ok((token, list)) => {
+                        self.secret = token;
+                        self.pair_code.clear();
+                        if let Some([only]) = list.as_deref() {
+                            if self.server_vault.trim().is_empty() {
+                                self.server_vault = only.clone();
+                            }
+                        }
+                        self.server_vaults = list;
+                        self.test_msg = Some((true, "Paired. Pick the vault to sync below, then press Connect.".into()));
+                    }
+                    Err(e) => self.test_msg = Some((false, friendly(&e))),
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        let paired = self.sync_mode == 0 && self.secret.trim().chars().count() >= 32;
         ui.label("Server address");
-        ui.add(egui::TextEdit::singleline(&mut self.server).hint_text(muted("https://notes.example.org")).desired_width(360.));
-        ui.label(egui::RichText::new("Same computer: http://127.0.0.1:7878 · Other computers need an https:// address.").small().color(p.muted));
-        ui.add_space(4.);
-        ui.label("Server token");
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.secret).password(!self.show_secret).desired_width(300.));
-            ui.checkbox(&mut self.show_secret, "Show");
-        });
-        ui.label(egui::RichText::new(format!("The EMERALD_TOKEN value, at least 32 characters ({} typed).", self.secret.chars().count())).small().color(p.muted));
+        let r = ui.add(egui::TextEdit::singleline(&mut self.server).hint_text(muted("e.g. 192.168.1.20:7878 or notes.example.org")).desired_width(360.));
+        if r.changed() && paired {
+            self.secret.clear();
+        }
+        if self.sync_mode == 0 {
+            if !paired {
+                ui.add_space(4.);
+                ui.label("Pairing code");
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.pair_code).hint_text(muted("K7QM-9XAT")).font(egui::TextStyle::Monospace).desired_width(140.));
+                    let busy = self.pair_rx.is_some();
+                    let ready = !self.server.trim().is_empty() && emerald::normalize_pair_code(&self.pair_code).len() == 8;
+                    if ui.add_enabled(ready && !busy, egui::Button::new(egui::RichText::new(if busy { "Pairing…" } else { "Pair" }).color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
+                        self.server = sync::normalize_server(&self.server);
+                        let (tx, rx) = mpsc::channel();
+                        let (srv, code, c) = (self.server.clone(), self.pair_code.clone(), ctx.clone());
+                        self.pair_rx = Some(rx);
+                        self.test_msg = None;
+                        std::thread::spawn(move || {
+                            let r = sync::pair(&srv, &code).map(|t| {
+                                let list = sync::vaults(&srv, &t).ok();
+                                (t, list)
+                            });
+                            let _ = tx.send(r);
+                            c.request_repaint();
+                        });
+                    }
+                });
+                ui.label(egui::RichText::new("On a computer that already syncs, open Settings › Sync › Add another device. Or start the server with emerald-server --pair.").small().color(p.muted));
+                if let Some((ok, m)) = &self.test_msg {
+                    ui.add_space(4.);
+                    ui.label(egui::RichText::new(m.as_str()).color(if *ok { p.accent } else { p.red }));
+                }
+                return;
+            }
+        } else {
+            ui.add_space(4.);
+            ui.label("Server token");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.secret).password(!self.show_secret).desired_width(300.));
+                ui.checkbox(&mut self.show_secret, "Show");
+            });
+            ui.label(egui::RichText::new(format!("The EMERALD_TOKEN the server was started with, at least 32 characters ({} typed).", self.secret.chars().count())).small().color(p.muted));
+        }
         ui.add_space(4.);
         ui.label("Server vault");
         ui.add(egui::TextEdit::singleline(&mut self.server_vault).hint_text(muted("Empty: the server's main vault")).desired_width(300.));
@@ -4850,7 +5137,8 @@ impl Notebook {
         let Some(step) = self.tour else {
             return;
         };
-        if self.welcome || self.setup.is_some() {
+        // Tips wait while a dialog is open.
+        if self.welcome || self.setup.is_some() || self.settings.is_some() || self.vault_win.is_some() || self.compare.is_some() || self.trash || self.show_log || self.palette {
             return;
         }
         // Two tips, shown once a note is open, pointing at what they describe.

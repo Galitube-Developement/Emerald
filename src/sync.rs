@@ -30,15 +30,26 @@ pub fn normalize_server(server: &str) -> String {
         return s.to_owned();
     }
     let host = s.split([':', '/']).next().unwrap_or(s);
-    let local = host == "localhost" || host.starts_with("127.") || s.starts_with("[::1]");
+    let local = host == "localhost" || host.starts_with("127.") || s.starts_with("[::1]") || is_home_network(host);
     format!("{}://{s}", if local { "http" } else { "https" })
+}
+/// A host on a home or office network (private IPv4 range or a `.local` name). Plain
+/// http:// is allowed there so a computer can serve its own vaults to the others nearby.
+pub fn is_home_network(host: &str) -> bool {
+    if host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => ip.is_private() || ip.is_link_local(),
+        Err(_) => false,
+    }
 }
 fn server_url(server: &str) -> Result<reqwest::Url> {
     let mut url = reqwest::Url::parse(&normalize_server(server))?;
     ensure!(
         url.scheme() == "https"
             || (url.scheme() == "http"
-                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))),
+                && url.host_str().is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "[::1]") || is_home_network(h))),
         "Use HTTPS for a remote server"
     );
     ensure!(
@@ -106,6 +117,21 @@ pub fn configure(v: &Vault, mut c: Connection) -> Result<()> {
 /// The connection this vault syncs with, from the environment or its saved settings.
 pub fn connection(v: &Vault) -> Option<Connection> {
     env_connection().or_else(|| serde_json::from_slice(&fs::read(config_file(v).ok()?).ok()?).ok())
+}
+/// Trade a pairing code (from `emerald-server --pair` or another device's Settings) for
+/// the server token.
+pub fn pair(server: &str, code: &str) -> Result<String> {
+    let r = client(true)?.post(server_url(server)?.join("pair/redeem")?).json(&serde_json::json!({ "code": code })).send()?;
+    ensure!(r.status() != reqwest::StatusCode::NOT_FOUND, "This server can't pair devices yet. Update emerald-server, or enter the token instead");
+    ensure!(r.status() != reqwest::StatusCode::FORBIDDEN, "That pairing code is wrong, used or expired. Make a new one and try again");
+    let v: serde_json::Value = r.error_for_status()?.json()?;
+    v["token"].as_str().map(str::to_owned).ok_or_else(|| anyhow!("The server sent no token"))
+}
+/// Ask the server for a one-time pairing code, for adding another device.
+pub fn issue_pair(c: &Connection) -> Result<String> {
+    let r = client(true)?.post(server_url(&c.server)?.join("pair")?).bearer_auth(&c.token).send()?;
+    ensure!(r.status() != reqwest::StatusCode::NOT_FOUND, "This server can't pair devices yet. Update emerald-server to the latest version");
+    Ok(r.error_for_status()?.text()?)
 }
 /// Named vaults on a server, sorted by name.
 pub fn vaults(server: &str, token: &str) -> Result<Vec<String>> {
@@ -362,6 +388,25 @@ mod tests {
         assert_eq!(normalize_server("notes.example.org"), "https://notes.example.org");
         assert_eq!(normalize_server("https://notes.example.org/"), "https://notes.example.org");
         assert_eq!(normalize_server("http://10.0.0.5:7878"), "http://10.0.0.5:7878");
+        assert_eq!(normalize_server("192.168.1.20:7878"), "http://192.168.1.20:7878");
+        assert_eq!(normalize_server("desktop.local:7878"), "http://desktop.local:7878");
+        assert!(server_url("http://192.168.1.20:7878").is_ok());
+        assert!(server_url("http://8.8.8.8:7878").is_err());
+    }
+    #[test]
+    fn devices_pair_with_a_one_time_code() {
+        let token = "p".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        let c = Connection { server: url.clone(), token: token.clone(), vault: None };
+        let code = issue_pair(&c).unwrap();
+        assert_eq!(code.len(), 9);
+        assert!(pair(&url, "WRONG-CODE").is_err());
+        // Any case and spacing works, once.
+        assert_eq!(pair(&url, &code.to_lowercase().replace('-', " ")).unwrap(), token);
+        assert!(pair(&url, &code).is_err());
+        // Making a code needs the token.
+        assert!(issue_pair(&Connection { token: "x".repeat(40), ..c }).is_err());
     }
     use std::time::Instant;
     fn serve(dir: &Path, token: &str) -> String {

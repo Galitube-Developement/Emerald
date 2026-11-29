@@ -196,6 +196,52 @@ pub struct Vault {
     pub token: String,
     pub lock: Arc<Mutex<()>>,
     pub feed: Arc<Feed>,
+    pub pairing: Arc<Pairing>,
+}
+/// How long a pairing code works after it is made.
+pub const PAIR_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// One-time codes that let a new device fetch the server token without anyone typing it.
+/// A code is made by someone who already holds the token (or by the server operator at
+/// start) and works once, for ten minutes. Wrong guesses pause redeeming for everyone.
+#[derive(Default)]
+pub struct Pairing {
+    codes: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// Recent failed redeem attempts, to slow down guessing.
+    fails: Mutex<Vec<std::time::Instant>>,
+}
+/// Letters and digits that can't be mistaken for each other when read aloud or retyped.
+const PAIR_ALPHABET: &[u8] = b"ACDEFGHJKMNPQRTUVWXY34679";
+impl Pairing {
+    /// A fresh code like `K7QM-9XAT`.
+    pub fn issue(&self) -> String {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let raw: String = (0..8).map(|_| PAIR_ALPHABET[rng.gen_range(0..PAIR_ALPHABET.len())] as char).collect();
+        let code = format!("{}-{}", &raw[..4], &raw[4..]);
+        let mut codes = self.codes.lock().unwrap();
+        codes.retain(|_, t| t.elapsed() < PAIR_TTL);
+        codes.insert(raw, std::time::Instant::now());
+        code
+    }
+    /// Use up a code. True when it was valid; false when unknown, used or expired, or
+    /// when too many wrong codes were tried in the last minute.
+    pub fn redeem(&self, code: &str) -> bool {
+        let mut fails = self.fails.lock().unwrap();
+        fails.retain(|t| t.elapsed() < std::time::Duration::from_secs(60));
+        if fails.len() >= 10 {
+            return false;
+        }
+        let key = normalize_pair_code(code);
+        let ok = matches!(self.codes.lock().unwrap().remove(&key), Some(t) if t.elapsed() < PAIR_TTL);
+        if !ok {
+            fails.push(std::time::Instant::now());
+        }
+        ok
+    }
+}
+/// `k7qm 9xat`, `K7QM-9XAT` and `K7QM9XAT` are the same code.
+pub fn normalize_pair_code(code: &str) -> String {
+    code.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
 }
 impl Vault {
     pub fn new(root: PathBuf, token: String) -> Result<Self> {
@@ -205,6 +251,7 @@ impl Vault {
             token,
             lock: Default::default(),
             feed: Default::default(),
+            pairing: Default::default(),
         })
     }
     pub fn auth(&self, h: &HeaderMap) -> bool {
@@ -376,8 +423,27 @@ async fn create_vault(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<
     fs::create_dir_all(Scope::Named(n).root(&v)?).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
+/// `POST /pair`: make a one-time pairing code. Needs the token.
+async fn pair_issue(State(v): State<Vault>, h: HeaderMap) -> Result<String, ErrResp> {
+    check(&v, &h)?;
+    Ok(v.pairing.issue())
+}
+#[derive(Deserialize)]
+struct Redeem {
+    code: String,
+}
+/// `POST /pair/redeem` with `{"code": "..."}`: trade a pairing code for the token.
+async fn pair_redeem(State(v): State<Vault>, Json(r): Json<Redeem>) -> Result<Json<serde_json::Value>, ErrResp> {
+    if v.pairing.redeem(&r.code) {
+        Ok(Json(serde_json::json!({ "token": v.token })))
+    } else {
+        Err((StatusCode::FORBIDDEN, "That pairing code is wrong, used or expired".into()))
+    }
+}
 pub fn api() -> Router<Vault> {
     Router::new()
+        .route("/pair", axum::routing::post(pair_issue))
+        .route("/pair/redeem", axum::routing::post(pair_redeem))
         .route("/files", get(list))
         .route("/file", get(read).put(write).delete(remove))
         .route("/changes", get(changes))

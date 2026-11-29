@@ -8,6 +8,10 @@ struct Args {
     folder: PathBuf,
     #[arg(long, default_value = "127.0.0.1:7878")]
     listen: SocketAddr,
+    /// Print a one-time pairing code at start. Type it, with the server's address, into
+    /// Emerald's Settings › Sync on the new device instead of the token.
+    #[arg(long)]
+    pair: bool,
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -17,7 +21,11 @@ async fn main() -> anyhow::Result<()> {
         token.len() >= 32,
         "Set EMERALD_TOKEN to a random secret of at least 32 characters"
     );
-    let app = emerald::api().with_state(Vault::new(a.folder, token)?);
+    let vault = Vault::new(a.folder, token)?;
+    if a.pair {
+        println!("Pairing code: {} (works once, for 10 minutes)", vault.pairing.issue());
+    }
+    let app = emerald::api().with_state(vault);
     axum::serve(tokio::net::TcpListener::bind(a.listen).await?, app).await?;
     Ok(())
 }
