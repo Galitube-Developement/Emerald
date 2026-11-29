@@ -2,6 +2,8 @@
 
 Emerald Server stores your vaults as ordinary files in a folder you choose. Install the server package on a computer with persistent storage. Install Emerald Client on each device that will edit the vault.
 
+> **Only syncing at home?** You may not need this guide. In Emerald, open **Settings › Sync › This computer is the server** on the computer you use most. Emerald then serves your vaults to your other devices on the same network while it is open, and **Add another device** shows the address and a one-time code to type on the next device. Use the standalone server below when you want to sync from anywhere, or from a machine that is always on.
+
 ## Install from a terminal (headless servers, SSH)
 
 No desktop needed: these commands download the latest server package from GitHub, check it against the published `SHA256SUMS`, and install it. Paste each block as a whole: it stops at the first step that fails, so nothing is installed unless the download and the checksum are fine. Then continue with [step 1](#1-choose-a-server-folder-and-make-a-token) to make a token and start the server.
@@ -194,7 +196,18 @@ Clients create vaults for you: **Settings › Vaults › Import a folder…** up
 
 ## 2. Connect clients on the same computer
 
-The server listens on `127.0.0.1:7878` by default. In Emerald Client, open **Settings › Sync** (or click **Sync off** in the bottom bar), enter `http://127.0.0.1:7878` and the server token, optionally a **Server vault** name, press **Test**, then **Connect**. Notes sync automatically from then on.
+The server listens on `127.0.0.1:7878` by default. In Emerald Client, open **Settings › Sync** (or click **Sync off** in the bottom bar), choose **Address and token**, enter `127.0.0.1:7878` (Emerald adds `http://`) and the server token, optionally a **Server vault** name, press **Test**, then **Connect**. Notes sync automatically from then on.
+
+### Pair a device with a one-time code instead of the token
+
+Typing a 32-character token on every device is tedious. Start the server with `--pair` to print a one-time pairing code:
+
+```bash
+emerald-server --folder "/path/to/server-vault" --pair
+# Pairing code: K7QM-9XAT (works once, for 10 minutes)
+```
+
+On the new device, open **Settings › Sync › Pair with a code**, enter the server's address and the code, and press **Pair**. Emerald receives the token from the server, lists its vaults, and you press **Connect**. A device that already syncs can make more codes at any time with **Settings › Sync › Add another device**. Each code works once and expires after ten minutes; after ten wrong codes in a minute the server stops accepting codes for a minute. Pairing hands the device the server token, so it has the same access as any other client.
 
 ## 3. Connect over a network
 
@@ -208,7 +221,7 @@ notes.example.org {
 
 Allow inbound HTTPS in the host firewall and router if the server is behind NAT. Avoid exposing port 7878 directly to the public internet because the server API uses a bearer token without TLS. In each client, enter `https://notes.example.org` and the same token in **Settings › Sync**.
 
-The client requires HTTPS for remote servers. Plain HTTP is permitted only for localhost testing. Give the server process write access to its vault folder and keep backups independently of sync.
+The client requires HTTPS for remote servers. Plain HTTP is permitted for this computer (`localhost`, `127.0.0.1`) and for addresses on a home or office network (private IPv4 ranges such as `192.168.x.x` and `10.x.x.x`, and `.local` names), so a computer can serve vaults to its neighbours; traffic there is not encrypted, so use it only on networks you trust. Give the server process write access to its vault folder and keep backups independently of sync.
 
 ### Without a domain name: Tailscale
 

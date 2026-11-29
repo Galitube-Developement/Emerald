@@ -1616,6 +1616,8 @@ struct RemoveVault {
 }
 /// A connection test's message, and the server's named vaults when it lists them.
 type TestResult = (String, Option<Vec<String>>);
+/// A redeemed pairing code: the server token and the server's vaults, if it listed them.
+type Paired = (String, Option<Vec<String>>);
 #[derive(PartialEq)]
 enum SyncState {
     Off,
@@ -1901,7 +1903,7 @@ struct Notebook {
     pair_code: String,
     /// Where the built-in server keeps its copy, while choosing it.
     host_folder: String,
-    pair_rx: Option<mpsc::Receiver<Result<(String, Option<Vec<String>>)>>>,
+    pair_rx: Option<mpsc::Receiver<Result<Paired>>>,
     /// A pairing code this device made for another one, and when.
     issued: Option<(String, Instant)>,
     issue_rx: Option<mpsc::Receiver<Result<String>>>,
@@ -4147,13 +4149,13 @@ impl Notebook {
                     let text = if n.trim().is_empty() { Some(&cur_text) } else { notes.get(&target).or((target == cur_name).then_some(&cur_text)) };
                     let Some(text) = text else { return Vec::new() };
                     let mut m: Vec<(i32, String)> = text.lines().filter_map(heading).filter_map(|(_, t)| fuzzy(t, h).map(|s| (s, format!("{n}#{t}")))).collect();
-                    m.sort_by(|a, b| b.0.cmp(&a.0));
+                    m.sort_by_key(|x| std::cmp::Reverse(x.0));
                     m.into_iter().take(6).map(|x| x.1).collect()
                 }
                 Some((_, _, q)) => {
                     // Never suggest the note being written in.
                     let mut m: Vec<(i32, String)> = notes.keys().filter(|n| **n != cur_name).filter_map(|n| fuzzy(stem(n), q).map(|s| (s, n.clone()))).collect();
-                    m.sort_by(|a, b| b.0.cmp(&a.0));
+                    m.sort_by_key(|x| std::cmp::Reverse(x.0));
                     let mut out: Vec<String> = m.into_iter().take(6).map(|x| x.1).collect();
                     // Offer to create the note when nothing has exactly that name.
                     let typed = q.trim();
@@ -4464,13 +4466,13 @@ impl Notebook {
             }
         } else {
             let mut notes: Vec<(i32, &String)> = self.notes.keys().filter_map(|n| fuzzy(stem(n), &q).map(|s| (s, n))).collect();
-            notes.sort_by(|a, b| b.0.cmp(&a.0));
+            notes.sort_by_key(|x| std::cmp::Reverse(x.0));
             for (_, n) in notes.into_iter().take(8) {
                 shown.push((leaf(n).to_owned(), folder_of(n).trim_end_matches('/').to_owned(), format!("note:{n}"), true));
             }
         }
         let mut c: Vec<(i32, (String, &str, &str))> = cmds.into_iter().filter_map(|x| fuzzy(&x.0, &q).map(|s| (s, x))).collect();
-        c.sort_by(|a, b| b.0.cmp(&a.0));
+        c.sort_by_key(|x| std::cmp::Reverse(x.0));
         for (_, (l, k, id)) in c {
             shown.push((l, k.to_owned(), id.to_owned(), false));
         }
