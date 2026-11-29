@@ -2,11 +2,47 @@ name: Build installers
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
 permissions:
   contents: read
 jobs:
+  # A push to main releases the version in Cargo.toml when no tag for it exists yet.
+  # Pushing a v* tag by hand still releases that tag.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      release: ${{ steps.check.outputs.release }}
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag is already released."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "build=${{ github.event_name == 'workflow_dispatch' }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "Releasing $tag."
+            echo "release=${{ github.event_name == 'push' }}" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   packages:
+    needs: version
+    if: needs.version.outputs.build == 'true'
     strategy:
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
@@ -56,8 +92,8 @@ jobs:
             dist/*.dmg
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: packages
+    if: needs.version.outputs.release == 'true'
+    needs: [version, packages]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -70,7 +106,7 @@ jobs:
       - name: Publish tagged release with all installers
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           cd installers
           mv emerald.msi Emerald-Client_Windows_x64.msi
@@ -85,4 +121,6 @@ jobs:
           assets=(Emerald-Client_Windows_x64.msi Emerald-Server_Windows_x64.msi Emerald-Client_macOS_Arm64.dmg Emerald-Server_macOS_Arm64.dmg Emerald-Client_macOS_Intel_x64.dmg Emerald-Server_macOS_Intel_x64.dmg Emerald-Client_Linux_x64.deb Emerald-Server_Linux_x64.deb Emerald-Client_Linux_x64.flatpak)
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS
-          gh release create "$TAG" "${assets[@]}" SHA256SUMS --verify-tag --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes "Rust Markdown client and self-hosted sync server. Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
+          # On a tag push the tag exists; on main, the release creates it at this commit.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then target=(--verify-tag); else target=(--target "$GITHUB_SHA"); fi
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes "Rust Markdown client and self-hosted sync server. Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
