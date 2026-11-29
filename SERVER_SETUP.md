@@ -4,18 +4,23 @@ Emerald Server stores your vaults as ordinary files in a folder you choose. Inst
 
 ## Install from a terminal (headless servers, SSH)
 
-No desktop needed: these commands download the latest server package from GitHub, check it against the published `SHA256SUMS`, and install it. Then continue with [step 1](#1-choose-a-server-folder-and-make-a-token) to make a token and start the server.
+No desktop needed: these commands download the latest server package from GitHub, check it against the published `SHA256SUMS`, and install it. Paste each block as a whole: it stops at the first step that fails, so nothing is installed unless the download and the checksum are fine. Then continue with [step 1](#1-choose-a-server-folder-and-make-a-token) to make a token and start the server.
+
+If the download fails with `Failed to connect to github.com port 443` or `Could not resolve host`, the computer can't reach GitHub; see [Troubleshooting the download](#troubleshooting-the-download).
 
 ### Linux (Debian, Ubuntu and derivatives, x86-64)
 
 ```sh
+(
+set -e
 cd "$(mktemp -d)"
 base=https://github.com/Galitube-Developement/Emerald/releases/latest/download
 f=Emerald-Server_Linux_x64.deb
-curl -fL -O "$base/$f" -O "$base/SHA256SUMS"
+curl -fL --connect-timeout 20 --retry 2 -O "$base/$f" -O "$base/SHA256SUMS"
 grep " $f\$" SHA256SUMS | sha256sum -c -
 sudo apt-get install -y "./$f"
 emerald-server --help
+)
 ```
 
 The executable is installed as `/usr/bin/emerald-server`. Update later by running the same commands again.
@@ -25,15 +30,18 @@ The executable is installed as `/usr/bin/emerald-server`. Update later by runnin
 The Debian package holds a single self-contained executable, so you can unpack it anywhere. This needs `ar` (from binutils) and `zstd` or `xz`, and glibc 2.35 or newer (the package is built on Ubuntu 22.04):
 
 ```sh
+(
+set -e
 cd "$(mktemp -d)"
 base=https://github.com/Galitube-Developement/Emerald/releases/latest/download
 f=Emerald-Server_Linux_x64.deb
-curl -fL -O "$base/$f" -O "$base/SHA256SUMS"
+curl -fL --connect-timeout 20 --retry 2 -O "$base/$f" -O "$base/SHA256SUMS"
 grep " $f\$" SHA256SUMS | sha256sum -c -
 ar x "$f"
 tar -xf data.tar.*
 sudo install -m 755 usr/bin/emerald-server /usr/local/bin/emerald-server
 emerald-server --help
+)
 ```
 
 On other CPUs or musl-based systems (such as Alpine or a Raspberry Pi), build it from source with stable Rust instead. This also compiles the desktop client's libraries, so it takes several minutes:
@@ -47,15 +55,18 @@ cargo install --locked --git https://github.com/Galitube-Developement/Emerald --
 Run this over SSH or in Terminal. It picks the right package for the Mac's processor and installs `/usr/local/bin/emerald-server`:
 
 ```sh
+(
+set -e
 cd "$(mktemp -d)"
 base=https://github.com/Galitube-Developement/Emerald/releases/latest/download
 case "$(uname -m)" in arm64) f=Emerald-Server_macOS_Arm64.dmg ;; *) f=Emerald-Server_macOS_Intel_x64.dmg ;; esac
-curl -fL -O "$base/$f" -O "$base/SHA256SUMS"
+curl -fL --connect-timeout 20 --retry 2 -O "$base/$f" -O "$base/SHA256SUMS"
 grep " $f\$" SHA256SUMS | shasum -a 256 -c -
 hdiutil attach -nobrowse -quiet -mountpoint ./dmg "$f"
 sudo installer -pkg "./dmg/Emerald Server.pkg" -target /
 hdiutil detach -quiet ./dmg
 emerald-server --help
+)
 ```
 
 ### Windows (including Server Core)
@@ -63,6 +74,8 @@ emerald-server --help
 In an elevated PowerShell (Run as administrator). Works in Windows PowerShell 5.1 and PowerShell 7:
 
 ```powershell
+& {
+$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 Set-Location (New-Item -ItemType Directory -Force "$env:TEMP\emerald-server")
@@ -74,7 +87,21 @@ $expected = ((Select-String -Path SHA256SUMS -Pattern $f -SimpleMatch).Line -spl
 if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $expected) { throw "Checksum mismatch: do not install $f" }
 Start-Process msiexec.exe -ArgumentList "/i", $f, "/qn", "/norestart" -Wait
 & "$env:ProgramFiles\Emerald Server\emerald-server.exe" --help
+}
 ```
+
+### Troubleshooting the download
+
+`curl: (28) Failed to connect to github.com port 443` or `Could not resolve host: github.com` means this computer can't reach GitHub at all, so nothing was downloaded. Check the connection on its own:
+
+```sh
+curl -sSI --connect-timeout 10 https://github.com | head -1
+curl -4 -sSI --connect-timeout 10 https://github.com | head -1
+```
+
+- **Only the second command works:** IPv6 is broken on this network. Add `-4` to the `curl` line of the install commands.
+- **Neither works:** a firewall, proxy or VPN is blocking the connection, or DNS isn't working. Try another network, or download the file from the [releases page](https://github.com/Galitube-Developement/Emerald/releases/latest) in a browser and copy it over, together with `SHA256SUMS`.
+- **WSL on Windows:** WSL shares the Windows connection, and VPN clients or firewall rules often block it. Run `wsl --shutdown` in Windows, open WSL again and retry. Keep in mind that a server in WSL only runs while WSL is open and isn't reachable from other devices without extra port forwarding. On a Windows PC, the [Windows installer](#windows-including-server-core) is usually the better choice.
 
 ### Try it from your own computer over SSH
 
