@@ -251,6 +251,7 @@ macro_rules! ico {
 fn svg(name: &str) -> egui::ImageSource<'static> {
     match name {
         "side" => ico!("side"),
+        "split" => ico!("split"),
         "files" => ico!("files"),
         "search" => ico!("search"),
         "graph" => ico!("graph"),
@@ -543,26 +544,17 @@ fn reading_style(ui: &mut egui::Ui) {
 }
 /// The widest the note column grows with "Readable line length" on.
 const READABLE: f32 = 760.;
+/// Side margin of the panes and header in the side-by-side view.
+const SPLIT_PAD: i8 = 24;
 /// Body text size in the editor.
 const EDITOR_SIZE: f32 = 14.5;
 /// Lay out Markdown source with its syntax highlighted. The text itself is unchanged, so
 /// cursor positions stay the same as in plain text.
-/// Lay out the editor's Markdown with styling. With `live` set, syntax characters (`#`,
-/// `**`, link brackets and targets, block IDs) outside `active` (the byte range of the lines
-/// being edited) are drawn invisibly, so the note reads as formatted text while every
-/// character stays in place for editing.
-fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32, live: bool, active: Option<std::ops::Range<usize>>) -> std::sync::Arc<egui::Galley> {
+fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
     use emerald::markdown::{styles, Kind};
     let p = pal();
     let mut job = egui::text::LayoutJob::default();
     for (r, st) in styles(text) {
-        // A task's empty box `[ ]` stays: it is the checkbox people see.
-        let hide = live && matches!(st.kind, Kind::Marker | Kind::LinkMarker | Kind::BlockId) && (!st.mono || &text[r.clone()] == "`") && &text[r.clone()] != "[ ]" && !active.as_ref().is_some_and(|a| r.start < a.end && r.end > a.start);
-        if hide {
-            let row = if st.heading > 0 { [22., 19., 16.5, 15.5][(st.heading as usize - 1).min(3)] * 1.45 } else { EDITOR_SIZE * 1.5 };
-            job.append(&text[r], 0., egui::TextFormat { font_id: egui::FontId::proportional(0.5), color: Color32::TRANSPARENT, line_height: Some(row), valign: egui::Align::Center, ..Default::default() });
-            continue;
-        }
         let mono = st.mono;
         let size = match st.heading {
             1 => 22.,
@@ -987,6 +979,21 @@ fn new_block_id() -> String {
     let mut r = rand::thread_rng();
     (0..6).map(|_| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[r.gen_range(0..36)])).collect()
 }
+/// The note without a leading YAML front matter block (`---` ... `---`), which the preview
+/// would otherwise show as a run-on paragraph.
+fn strip_front_matter(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+        return text;
+    };
+    let mut at = 0;
+    for line in rest.split_inclusive('\n') {
+        at += line.len();
+        if matches!(line.trim_end(), "---" | "...") {
+            return &rest[at..];
+        }
+    }
+    text
+}
 /// Drop the ` ^id` block markers from line ends, so the preview doesn't show them.
 fn strip_block_ids(text: &str) -> String {
     text.split_inclusive('\n')
@@ -1153,6 +1160,13 @@ fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn front_matter_is_left_out_of_the_preview() {
+        assert_eq!(strip_front_matter("---\ntitle: A\ntype: b\n---\n# A\n"), "# A\n");
+        assert_eq!(strip_front_matter("---\r\ntitle: A\r\n---\r\nText"), "Text");
+        assert_eq!(strip_front_matter("# A\n---\n"), "# A\n---\n");
+        assert_eq!(strip_front_matter("---\nnever closed\n"), "---\nnever closed\n");
+    }
     #[test]
     fn windows_prefix_is_dropped_for_the_trash() {
         assert_eq!(plain_path(Path::new(r"\\?\C:\Users\me\Emerald")), PathBuf::from(r"C:\Users\me\Emerald"));
@@ -1405,9 +1419,9 @@ struct Prefs {
     /// Show Markdown source plainly in the editor, without highlighting.
     #[serde(default)]
     plain_editor: bool,
-    /// Show all Markdown syntax while editing instead of hiding it away from the cursor.
+    /// Show the rendered note beside the editor.
     #[serde(default)]
-    no_live_preview: bool,
+    side_preview: bool,
     /// This computer serves vaults to the other devices while Emerald is open.
     #[serde(default)]
     host: Option<HostPrefs>,
@@ -3253,6 +3267,9 @@ impl eframe::App for Notebook {
             )
         });
         let k_link = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L));
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) && !self.doc.name.is_empty() && self.view != View::Graph {
+            self.toggle_side_preview();
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Backslash)) {
             self.sidebar = !self.sidebar;
         }
@@ -3882,7 +3899,11 @@ impl eframe::App for Notebook {
                     return;
                 }
                 let col = if self.prefs.full_width { f32::INFINITY } else { READABLE };
-                centered(ui, col, |ui| {
+                // Side by side, the header spans both panes, with the same side margins.
+                let split = self.view == View::Edit && self.prefs.side_preview;
+                let head_col = if split { f32::INFINITY } else { col };
+                let head_pad = if split { SPLIT_PAD } else { 0 };
+                egui::Frame::NONE.inner_margin(egui::Margin::symmetric(head_pad, 0)).show(ui, |ui| centered(ui, head_col, |ui| {
                     // Ask about sync only once someone has a real collection of notes.
                     if self.sync_state == SyncState::Off && !self.banner_off && self.notes.len() >= 10 {
                         ui.horizontal(|ui| {
@@ -3997,6 +4018,9 @@ impl eframe::App for Notebook {
                                     ui.close_menu();
                                 }
                             });
+                            if self.view != View::Preview && ib(ui, "split", "Preview beside the editor (Ctrl+E)", self.prefs.side_preview).clicked() {
+                                self.toggle_side_preview();
+                            }
                             if self.hide_links && ui.button(format!("Links {} · Outline", backlinks.len())).on_hover_text("Show the side panel with links, outline and a local graph").clicked() {
                                 self.hide_links = false;
                             }
@@ -4027,29 +4051,46 @@ impl eframe::App for Notebook {
                             }
                         });
                     }
-                });
-                ui.add_space(4.);
-                egui::ScrollArea::vertical().id_salt("document").show(ui, |ui| centered(ui, col, |ui| {
-                    if self.view == View::Edit {
-                        if let Some(a) = self.editor(ui) {
-                            act = Some(a);
-                        }
-                    } else {
-                        reading_style(ui);
-                        let md = wiki_to_md(&strip_block_ids(&self.doc.text));
-                        let targets = unique_raw_links(&self.doc.text);
-                        for t in &targets {
-                            self.cache.add_link_hook(format!("emerald:{t}"));
-                        }
-                        CommonMarkViewer::new().show(ui, &mut self.cache, &md);
-                        let shift = ui.input(|i| i.modifiers.shift);
-                        for t in targets {
-                            if self.cache.get_link_hook(&format!("emerald:{t}")) == Some(true) {
-                                act = Some(self.link_act(&self.doc.name, &t, shift));
-                            }
-                        }
-                    }
                 }));
+                ui.add_space(4.);
+                if split {
+                    // Markdown on the left, the rendered note on the right: two equal panes with
+                    // the same margins, a divider between them, each scrolling on its own.
+                    let area = ui.available_rect_before_wrap();
+                    let mid = area.center().x.round();
+                    let pad = SPLIT_PAD as f32;
+                    let top = area.top() + 2.;
+                    ui.painter().vline(mid, area.top()..=area.bottom(), egui::Stroke::new(1.0_f32, p.line));
+                    let panes = [
+                        ("Markdown", "split-editor", Rect::from_min_max(Pos2::new(area.left() + pad, top), Pos2::new(mid - pad, area.bottom()))),
+                        ("Preview", "split-preview", Rect::from_min_max(Pos2::new(mid + pad, top), Pos2::new(area.right() - pad, area.bottom()))),
+                    ];
+                    for (i, (label, id, rect)) in panes.into_iter().enumerate() {
+                        if rect.width() < 40. {
+                            continue;
+                        }
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                            ui.label(egui::RichText::new(label).size(11.).color(p.muted));
+                            ui.add_space(6.);
+                            egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+                                centered(ui, col, |ui| {
+                                    let a = if i == 0 { self.editor(ui) } else { self.rendered(ui) };
+                                    if a.is_some() {
+                                        act = a;
+                                    }
+                                })
+                            });
+                        });
+                    }
+                    ui.allocate_rect(area, egui::Sense::hover());
+                } else {
+                    egui::ScrollArea::vertical().id_salt("document").show(ui, |ui| centered(ui, col, |ui| {
+                        let a = if self.view == View::Edit { self.editor(ui) } else { self.rendered(ui) };
+                        if a.is_some() {
+                            act = a;
+                        }
+                    }));
+                }
             });
         if self.doc.name.is_empty() {
             self.tour_rects[2] = Some(central.response.rect.shrink(40.));
@@ -4145,6 +4186,34 @@ impl eframe::App for Notebook {
 
 impl Notebook {
     /// The note editor. Returns what a Ctrl+click on a link asks for.
+    /// The open note rendered as formatted text; clicking a note link previews or opens it.
+    fn rendered(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        reading_style(ui);
+        let md = wiki_to_md(&strip_block_ids(strip_front_matter(&self.doc.text)));
+        let targets = unique_raw_links(&self.doc.text);
+        for t in &targets {
+            self.cache.add_link_hook(format!("emerald:{t}"));
+        }
+        CommonMarkViewer::new().show(ui, &mut self.cache, &md);
+        let shift = ui.input(|i| i.modifiers.shift);
+        let mut act = None;
+        for t in targets {
+            if self.cache.get_link_hook(&format!("emerald:{t}")) == Some(true) {
+                act = Some(self.link_act(&self.doc.name, &t, shift));
+            }
+        }
+        act
+    }
+    /// Show or hide the rendered note beside the editor. From reading view it goes back to editing.
+    fn toggle_side_preview(&mut self) {
+        if self.view == View::Preview {
+            self.view = View::Edit;
+            self.prefs.side_preview = true;
+        } else {
+            self.prefs.side_preview = !self.prefs.side_preview;
+        }
+        save_json(prefs_file(), &self.prefs);
+    }
     fn editor(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let p = pal();
         let eid = ui.make_persistent_id("doceditor");
@@ -4232,27 +4301,13 @@ impl Notebook {
             }
         }
         let plain = self.prefs.plain_editor;
-        let live = !self.prefs.no_live_preview;
-        // The lines holding the cursor or selection show their Markdown; the rest read as formatted.
-        let active = if ui.memory(|m| m.has_focus(eid)) {
-            egui::TextEdit::load_state(ui.ctx(), eid).and_then(|st| st.cursor.char_range()).map(|c| {
-                let (a, b) = (c.primary.index.min(c.secondary.index), c.primary.index.max(c.secondary.index));
-                let byte = |ci: usize| self.doc.text.char_indices().nth(ci).map_or(self.doc.text.len(), |x| x.0);
-                let (a, b) = (byte(a), byte(b));
-                let start = self.doc.text[..a].rfind('\n').map_or(0, |i| i + 1);
-                let end = self.doc.text[b..].find('\n').map_or(self.doc.text.len(), |i| b + i);
-                start..end + 1
-            })
-        } else {
-            None
-        };
         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
             if plain {
                 let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::FontId::proportional(EDITOR_SIZE), pal().text, wrap);
                 job.sections.iter_mut().for_each(|s| s.format.line_height = Some(EDITOR_SIZE * 1.5));
                 ui.fonts(|f| f.layout_job(job))
             } else {
-                markdown_galley(ui, text, wrap, live, active.clone())
+                markdown_galley(ui, text, wrap)
             }
         };
         let out = egui::TextEdit::multiline(&mut self.doc.text)
@@ -4391,6 +4446,7 @@ impl Notebook {
                 self.view = View::Edit;
             }
             "side" => self.sidebar = !self.sidebar,
+            "split" => self.toggle_side_preview(),
             "links" => self.hide_links = !self.hide_links,
             "sync" => {
                 if self.sync_state == SyncState::Off {
@@ -4463,7 +4519,8 @@ impl Notebook {
         if !self.doc.name.is_empty() {
             cmds.push(("Rename current note".into(), "", "rename"));
             cmds.push(("Move current note to folder…".into(), "", "move"));
-            cmds.push(("Toggle preview".into(), "", "preview"));
+            cmds.push(("Toggle reading view".into(), "", "preview"));
+            cmds.push(("Toggle preview beside the editor".into(), "Ctrl+E", "split"));
             cmds.push(("Copy link to the current line or selection".into(), "Ctrl+Shift+L", "copy-link"));
             cmds.push(("Delete current note".into(), "", "delete"));
         }
@@ -4739,10 +4796,8 @@ impl Notebook {
                                         save_json(prefs_file(), &self.prefs);
                                     }
                                 });
-                                setting(ui, "Live preview", "Hide Markdown symbols except on the line you're editing, so notes read as formatted text.", |ui| {
-                                    let mut on = !self.prefs.no_live_preview;
-                                    if toggle(ui, &mut on).changed() {
-                                        self.prefs.no_live_preview = !on;
+                                setting(ui, "Preview beside the editor", "Show the rendered note next to the Markdown while you write. The button at the top of a note (or Ctrl+E) switches it too.", |ui| {
+                                    if toggle(ui, &mut self.prefs.side_preview).changed() {
                                         save_json(prefs_file(), &self.prefs);
                                     }
                                 });
@@ -4762,6 +4817,7 @@ impl Notebook {
                                     ("Ctrl+N", "New note"),
                                     ("Ctrl+O, Ctrl+Shift+F", "Search notes"),
                                     ("Ctrl+G", "Graph view"),
+                                    ("Ctrl+E", "Preview beside the editor"),
                                     ("Ctrl+W", "Close tab"),
                                     ("Ctrl+\\", "Show or hide the sidebar"),
                                     ("Alt+↑, Alt+↓", "Previous or next note in the file tree"),

@@ -62,7 +62,7 @@ Prefer to build it yourself? `cargo run --locked --bin emerald` works too.
 - 🚀 **Native and lightweight.** A real Rust desktop window (egui), not a browser in disguise. It starts fast and stays small.
 - 🗂️ **Several vaults, one server.** Keep work, personal and project notes in separate vaults. Import a folder you already have and Emerald uploads it to your server, or download a server vault on another computer.
 - 📂 **Your folder is the database.** Notes live in `Documents/Emerald` by default, or any folder you choose with `--vault`. Use Git, Dropbox or another editor alongside Emerald.
-- ✍️ **Live preview.** Headings, bold, links and code render as you type; Markdown symbols show only on the line you're editing. Lists and checkboxes continue when you press Enter.
+- ✍️ **Preview beside the editor.** The Markdown is highlighted as you type, and the button at the top of a note (or Ctrl+E) shows the rendered note next to it. Lists and checkboxes continue when you press Enter.
 - 🔗 **Linked thinking.** Type `[[` to link notes. Short links like `[[Plan]]` find the note in the same folder or anywhere in the vault, the way Obsidian does. The side panel shows every note linking here, with the sentence each link sits in, plus an outline and a local graph.
 - 🕸️ **Graph view.** See how your notes connect with Ctrl+G, coloured by folder.
 - 🏷️ **Tags.** Write `#idea` in any note; the sidebar's Tags tab lists them all.
