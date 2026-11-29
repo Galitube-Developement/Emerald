@@ -284,6 +284,48 @@ fn ib(ui: &mut egui::Ui, name: &str, tip: &str, on: bool) -> egui::Response {
         .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(18.)));
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+/// A small icon button with its name written beside it.
+fn labeled(ui: &mut egui::Ui, icon: &str, text: &str, tip: &str, on: bool) -> egui::Response {
+    let p = pal();
+    let font = egui::FontId::proportional(12.5);
+    let tw = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.text).size().x;
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(tw + 30., 28.), egui::Sense::click());
+    if on || r.hovered() {
+        ui.painter().rect_filled(rect, 5., if on { p.sel } else { p.hover });
+    }
+    let c = if on || r.hovered() { p.text } else { p.muted };
+    egui::Image::new(svg(icon)).tint(c).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 13., rect.center().y), Vec2::splat(15.)));
+    ui.painter().text(Pos2::new(rect.left() + 25., rect.center().y), egui::Align2::LEFT_CENTER, text, font, c);
+    r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+/// `#tags` in a note, lowercase, once each. Headings (`# Title`) and `#` inside words don't count.
+fn tags(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        for i in 0..chars.len() {
+            if chars[i] != '#' || (i > 0 && !chars[i - 1].is_whitespace() && chars[i - 1] != '(') {
+                continue;
+            }
+            let tag: String = chars[i + 1..].iter().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/')).collect();
+            if tag.chars().any(|c| c.is_alphabetic()) {
+                let t = format!("#{}", tag.to_lowercase());
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    out
+}
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = pal();
     ui.add(egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong()).fill(p.accent))
@@ -379,6 +421,12 @@ fn vault_card(ui: &mut egui::Ui, v: &VaultInfo, current: bool) -> egui::Response
         ui.painter().galley(Pos2::new(rect.right() - 14. - w, rect.top() + 11.), galley, p.muted);
     }
     r.on_hover_text(v.path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+/// Colours for folders in the graph, distinct in both themes.
+fn folder_colour(i: usize) -> Color32 {
+    const C: [(u8, u8, u8); 8] = [(0x4c, 0x8b, 0xf5), (0xf2, 0x8c, 0x28), (0xb3, 0x6b, 0xe0), (0xe6, 0x4d, 0x6b), (0x2a, 0xb7, 0xb7), (0xd4, 0xb1, 0x06), (0x8c, 0x9e, 0x5e), (0xc7, 0x6d, 0x3e)];
+    let (r, g, b) = C[i % C.len()];
+    Color32::from_rgb(r, g, b)
 }
 /// A path with the home folder written as `~`, so the part that matters fits.
 fn home_relative(path: &Path) -> String {
@@ -753,6 +801,32 @@ impl<'a> Links<'a> {
         }
         out
     }
+}
+/// The line of `text` (written in `from`) holding a link to `to`, with link brackets
+/// turned into plain words, shortened to fit a panel.
+fn link_context(text: &str, from: &str, to: &str, idx: &Links) -> Option<String> {
+    let line = text.lines().find(|l| links(l).any(|t| idx.resolve(from, &t) == to))?;
+    let mut plain = String::new();
+    let mut rest = line.trim().trim_start_matches(['-', '*', '>', '#', ' ']);
+    while let Some(i) = rest.find("[[") {
+        plain.push_str(&rest[..i]);
+        let after = &rest[i + 2..];
+        match after.find("]]") {
+            Some(j) => {
+                let inner = &after[..j];
+                let shown = inner.split_once('|').map_or_else(|| inner.rsplit('/').next().unwrap_or(inner).split('#').next().unwrap_or(inner), |x| x.1);
+                plain.push_str(shown);
+                rest = &after[j + 2..];
+            }
+            None => {
+                plain.push_str(after);
+                rest = "";
+            }
+        }
+    }
+    plain.push_str(rest);
+    let plain = plain.trim().to_owned();
+    Some(if plain.chars().count() > 140 { plain.chars().take(139).collect::<String>() + "…" } else { plain })
 }
 /// `Projects/Plan.md` -> `Plan.md`.
 fn leaf_file(n: &str) -> &str {
@@ -1139,6 +1213,18 @@ mod tests {
         assert_eq!(merge_hunks(&h, &[1]), mine);
         assert_eq!(merge_hunks(&h, &[2]), "# Inbox\n\n- Call the plumber (done)\n- Laptop edit\n- Call the plumber\n- Desktop edit\nend\n");
         assert_eq!(line_diff("a\nb\n", "a\nb\n"), vec![Hunk::Same(vec!["a".into(), "b".into()])]);
+    }
+    #[test]
+    fn backlinks_show_the_linking_sentence() {
+        let names: Vec<String> = ["Projects/Roadmap.md".to_string(), "Daily/d.md".to_string()].into();
+        let idx = Links::new(&names);
+        assert_eq!(link_context("# Day\n\n- Worked on [[Projects/Roadmap|the roadmap]] all day\n", "Daily/d.md", "Projects/Roadmap.md", &idx).as_deref(), Some("Worked on the roadmap all day"));
+        assert_eq!(link_context("See [[Roadmap#Goals]].", "Projects/x.md", "Projects/Roadmap.md", &idx).as_deref(), Some("See Roadmap."));
+        assert_eq!(link_context("nothing", "Daily/d.md", "Projects/Roadmap.md", &idx), None);
+    }
+    #[test]
+    fn tags_are_found_but_not_headings() {
+        assert_eq!(tags("# Title\nWork on #Idea and #work/2026 today.\nemail me@x#no\n```\n#code\n```\n#idea again #123"), vec!["#idea", "#work/2026"]);
     }
     #[test]
     fn enter_continues_and_ends_lists() {
@@ -1624,6 +1710,8 @@ struct Notebook {
     /// Collapsed folders in the file tree (see `Session::closed`).
     closed: std::collections::BTreeSet<String>,
     query: String,
+    /// The sidebar tab: 0 files, 1 search results, 2 tags.
+    side_tab: u8,
     focus_search: bool,
     new_folder: Option<String>,
     folder_err: Option<String>,
@@ -1646,6 +1734,8 @@ struct Notebook {
     peek: Option<Peek>,
     peek_cache: CommonMarkCache,
     hide_links: bool,
+    /// The context panel's tab: 0 links, 1 outline, 2 local graph.
+    ctx_tab: u8,
     // status
     status: String,
     status_err: bool,
@@ -1762,6 +1852,7 @@ impl Notebook {
             collapse: false,
             closed: Default::default(),
             query: String::new(),
+            side_tab: 0,
             focus_search: false,
             new_folder: None,
             folder_err: None,
@@ -1780,6 +1871,7 @@ impl Notebook {
             peek: None,
             peek_cache: Default::default(),
             hide_links: false,
+            ctx_tab: 0,
             status: String::new(),
             status_err: false,
             status_at: Instant::now(),
@@ -2413,6 +2505,141 @@ impl Notebook {
         ctx.copy_text(format!("[[{note}#{anchor}]]"));
         self.say("Copied a link to this line. Paste it into any note.");
     }
+    /// The context panel shows when a note is open and has links or an outline to show.
+    fn context_visible(&self, backlinks: &[String]) -> bool {
+        !self.doc.name.is_empty() && !self.hide_links && self.view != View::Graph && (!backlinks.is_empty() || !unique_raw_links(&self.doc.text).is_empty() || self.doc.text.lines().filter(|l| heading(l).is_some()).count() >= 2)
+    }
+    /// Notes linking here, each with the sentence the link sits in, then notes linked from here.
+    fn links_tab(&mut self, ui: &mut egui::Ui, backlinks: &[String], act: &mut Option<Act>) {
+        let p = pal();
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let shift = ui.input(|i| i.modifiers.shift);
+        let me = self.doc.name.clone();
+        ui.label(egui::RichText::new(format!("Linked from ({})", backlinks.len())).strong().color(p.muted));
+        if backlinks.is_empty() {
+            ui.label(muted(format!("No notes link here yet. Type [[{}]] in another note.", leaf(&me))).small());
+        }
+        // Folders with many backlinks (daily notes, meetings) fold into one row.
+        let mut by_folder: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+        for n in backlinks {
+            by_folder.entry(folder_of(n)).or_default().push(n);
+        }
+        let idx = self.link_index();
+        let mut row = |ui: &mut egui::Ui, n: &String| {
+            let text = self.notes.get(n).map(String::as_str).unwrap_or("");
+            ui.add_space(3.);
+            if ui.link(egui::RichText::new(leaf(n)).strong()).on_hover_text(format!("{}\nClick to preview, Shift+click to open", stem(n))).clicked() {
+                let at = Some(format!("[[{}", stem(&me)));
+                *act = Some(if shift { Act::Jump(n.clone(), at) } else { Act::Peek(n.clone(), at) });
+            }
+            if let Some(c) = link_context(text, n, &me, &idx) {
+                ui.label(egui::RichText::new(c).small().color(p.muted));
+            }
+        };
+        for (folder, notes) in &by_folder {
+            if notes.len() > 4 {
+                let title = format!("{} in {}", notes.len(), if folder.is_empty() { "the top level" } else { folder.trim_end_matches('/') });
+                egui::CollapsingHeader::new(egui::RichText::new(title).color(p.muted)).id_salt(("bl", *folder)).show(ui, |ui| {
+                    for n in notes {
+                        row(ui, n);
+                    }
+                });
+            } else {
+                for n in notes {
+                    row(ui, n);
+                }
+            }
+        }
+        drop(idx);
+        let outgoing = unique_raw_links(&self.doc.text);
+        if !outgoing.is_empty() {
+            ui.add_space(12.);
+            ui.label(egui::RichText::new(format!("Links to ({})", outgoing.len())).strong().color(p.muted));
+            for raw in outgoing {
+                let (note, anchor) = split_target(&raw);
+                let n = note.map_or_else(|| me.clone(), |n| self.resolve(&me, &n));
+                let exists = self.notes.contains_key(&n) || n == me;
+                let label = target_label(&n, anchor.as_deref());
+                let text = if exists { egui::RichText::new(label) } else { egui::RichText::new(format!("{label} (new)")).color(p.muted) };
+                let tip = if exists { format!("{}\nClick to preview, Shift+click to open", stem(&n)) } else { format!("{} doesn't exist yet. Click to create it.", stem(&n)) };
+                if ui.link(text).on_hover_text(tip).clicked() {
+                    *act = Some(self.link_act(&me, &raw, shift));
+                }
+            }
+        }
+    }
+    /// The open note's headings; click one to go there.
+    fn outline_tab(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
+        let p = pal();
+        let heads: Vec<(usize, String)> = self.doc.text.lines().filter_map(heading).map(|(l, t)| (l, t.to_owned())).collect();
+        if heads.is_empty() {
+            ui.label(muted("No headings yet. Start a line with # to add one.").small());
+        }
+        let top = heads.iter().map(|h| h.0).min().unwrap_or(1);
+        for (level, text) in heads {
+            ui.horizontal(|ui| {
+                ui.add_space(((level - top) * 12) as f32);
+                let rt = egui::RichText::new(&text).color(if level == top { p.text } else { p.muted });
+                if ui.add(egui::Label::new(rt).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    *act = Some(Act::Jump(self.doc.name.clone(), Some(text.clone())));
+                }
+            });
+        }
+    }
+    /// The open note and its neighbours: notes it links to and notes linking to it.
+    fn local_graph(&mut self, ui: &mut egui::Ui, backlinks: &[String], act: &mut Option<Act>) {
+        let p = pal();
+        let me = self.doc.name.clone();
+        let mut near: Vec<(String, bool)> = backlinks.iter().map(|b| (b.clone(), true)).collect();
+        for t in self.link_index().targets(&me, &self.doc.text) {
+            if t != me && self.notes.contains_key(&t) && !near.iter().any(|(n, _)| *n == t) {
+                near.push((t, false));
+            }
+        }
+        let w = ui.available_width();
+        let (resp, painter) = ui.allocate_painter(Vec2::new(w, w.max(220.)), egui::Sense::click());
+        let r = resp.rect;
+        let c = r.center();
+        let rad = r.width().min(r.height()) / 2. - 34.;
+        let n = near.len().max(1);
+        let hover = resp.hover_pos();
+        let mut hit = None;
+        for (i, (name, inbound)) in near.iter().enumerate() {
+            let pos = c + Vec2::angled(i as f32 * std::f32::consts::TAU / n as f32 - std::f32::consts::FRAC_PI_2) * rad;
+            let on = hover.is_some_and(|h| h.distance(pos) < 12.);
+            painter.line_segment([c, pos], (if on { 1.8_f32 } else { 1.0 }, if on { p.accent } else { p.line }));
+            painter.circle_filled(pos, if on { 7. } else { 5. }, if *inbound { p.accent } else { p.muted });
+            let mut label = leaf(name).to_owned();
+            if label.chars().count() > 16 {
+                label = label.chars().take(15).collect::<String>() + "…";
+            }
+            // Many neighbours: name them on hover only, so the labels don't pile up.
+            if on || near.len() <= 8 {
+                painter.text(pos + Vec2::new(0., 8.), egui::Align2::CENTER_TOP, label, egui::FontId::proportional(11.), if on { p.text } else { p.muted });
+            }
+            if on {
+                hit = Some(name.clone());
+            }
+        }
+        painter.circle_filled(c, 8., p.accent);
+        painter.circle_stroke(c, 11., (1.5_f32, p.text));
+        painter.text(c + Vec2::new(0., 13.), egui::Align2::CENTER_TOP, leaf(&me), egui::FontId::new(12., egui::FontFamily::Name("bold".into())), p.text);
+        if near.is_empty() {
+            painter.text(c + Vec2::new(0., -30.), egui::Align2::CENTER_CENTER, "No linked notes yet", egui::FontId::proportional(12.), p.muted);
+        }
+        if let Some(h) = hit {
+            if resp.clicked() {
+                *act = Some(if ui.input(|i| i.modifiers.shift) { Act::Jump(h, None) } else { Act::Peek(h, None) });
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("●").color(p.accent));
+            ui.label(egui::RichText::new("links here").small().color(p.muted));
+            ui.label(egui::RichText::new("●").color(p.muted));
+            ui.label(egui::RichText::new("linked from here").small().color(p.muted));
+        });
+        ui.label(egui::RichText::new("Hover to see names, click to preview. Ctrl+G shows every note.").small().color(p.muted));
+    }
     /// What to type inside `[[ ]]` to reach `m` (a note, `Note#Heading` or a new name) from
     /// the open note: just its name when that is enough, else its full path.
     fn link_text(&self, m: &str) -> String {
@@ -2712,15 +2939,29 @@ impl Notebook {
             None => Vec::new(),
         };
         let dimc = if IS_LIGHT.load(Ordering::Relaxed) { Color32::from_gray(0xc4) } else { Color32::from_gray(0x55) };
+        // Each top-level folder gets its own colour, so projects, people and daily notes
+        // read as groups. Notes at the top level keep the accent colour.
+        let tops: Vec<&str> = {
+            let mut t: Vec<&str> = names.iter().filter_map(|k| k.split_once('/').map(|x| x.0)).collect();
+            t.sort();
+            t.dedup();
+            t
+        };
+        let colour = |k: &str| match k.split_once('/') {
+            Some((top, _)) => folder_colour(tops.iter().position(|t| *t == top).unwrap_or(0)),
+            None => p.accent,
+        };
         for (a, b) in &edges {
             let on = hit.as_ref().is_some_and(|h| h == a || h == b);
             painter.line_segment([to_screen(self.gpos[a], z, pan), to_screen(self.gpos[b], z, pan)], (if on { 1.8_f32 } else { 1.0 }, if on { p.accent } else { dimc }));
         }
+        let mut placed: Vec<Rect> = Vec::new();
+        let mut labels = Vec::new();
         for k in &names {
             let pos = to_screen(self.gpos[k], z, pan);
             let lit = hit.as_ref() == Some(k) || near.contains(&k);
             let dim = hit.is_some() && !lit;
-            painter.circle_filled(pos, if hit.as_ref() == Some(k) { 8. } else { 6. } * z.sqrt(), if dim { dimc } else { p.accent });
+            painter.circle_filled(pos, if hit.as_ref() == Some(k) { 8. } else { 6. } * z.sqrt(), if dim { dimc } else { colour(k) });
             if *k == self.doc.name {
                 painter.circle_stroke(pos, 10. * z.sqrt(), (1.5_f32, p.text));
             }
@@ -2732,8 +2973,26 @@ impl Notebook {
                 if label.chars().count() > 24 {
                     label = label.chars().take(23).collect::<String>() + "\u{2026}";
                 }
-                painter.text(pos + Vec2::new(0., 10. * z.sqrt()), egui::Align2::CENTER_TOP, label, egui::FontId::proportional(13.), if dim { p.muted } else { p.text });
+                // Skip a label that would overlap one already drawn, unless it matters now.
+                let galley = painter.layout_no_wrap(label, egui::FontId::proportional(13.), if dim { p.muted } else { p.text });
+                let at = pos + Vec2::new(-galley.size().x / 2., 10. * z.sqrt());
+                let rect = Rect::from_min_size(at, galley.size()).expand(2.);
+                let must = lit || *k == self.doc.name;
+                if must || !placed.iter().any(|r: &Rect| r.intersects(rect)) {
+                    placed.push(rect);
+                    labels.push((at, galley));
+                }
             }
+        }
+        for (at, galley) in labels {
+            painter.galley(at, galley, p.text);
+        }
+        // Legend: which colour is which folder.
+        let mut y = r.top() + 8.;
+        for (i, t) in tops.iter().enumerate().take(10) {
+            painter.circle_filled(Pos2::new(r.left() + 10., y + 7.), 5., folder_colour(i));
+            painter.text(Pos2::new(r.left() + 20., y + 7.), egui::Align2::LEFT_CENTER, *t, egui::FontId::proportional(12.), p.muted);
+            y += 18.;
         }
         if let Some(h) = &hit {
             response.clone().on_hover_text(stem(h));
@@ -2870,6 +3129,9 @@ impl eframe::App for Notebook {
             )
         });
         let k_link = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L));
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Backslash)) {
+            self.sidebar = !self.sidebar;
+        }
         if k_link && !self.doc.name.is_empty() && self.view == View::Edit {
             let sel = self.last_sel.unwrap_or((0, 0));
             self.copy_anchor_link(ctx, sel, false);
@@ -2910,64 +3172,6 @@ impl eframe::App for Notebook {
             let tab = self.doc.name.clone();
             result = self.close_tab(&tab);
         }
-
-        // ---------------- ribbon
-        let ribbon = egui::SidePanel::left("ribbon")
-            .exact_width(44.)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(6, 8)))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.;
-                let graph = self.view == View::Graph;
-                if ib(ui, "files", "Files (click again to hide)", self.sidebar && self.query.is_empty() && !graph).clicked() {
-                    if self.sidebar && self.query.is_empty() && !graph {
-                        self.sidebar = false;
-                    } else {
-                        self.sidebar = true;
-                        self.query.clear();
-                        if graph {
-                            self.view = View::Edit;
-                        }
-                    }
-                }
-                if ib(ui, "search", "Search notes (Ctrl+O)", self.sidebar && !self.query.is_empty() && !graph).clicked() {
-                    self.sidebar = true;
-                    self.focus_search = true;
-                    if graph {
-                        self.view = View::Edit;
-                    }
-                }
-                if ib(ui, "graph", "Graph view (Ctrl+G)", graph).clicked() {
-                    self.view = if graph { View::Edit } else { View::Graph };
-                }
-                if ib(ui, "today", "Today's daily note", false).clicked() {
-                    act = Some(Act::Open(format!("Daily/{}.md", chrono::Local::now().date_naive())));
-                }
-                if ib(ui, "pal", "Command palette (Ctrl+P / Ctrl+K)", self.palette).clicked() {
-                    self.palette = !self.palette;
-                    self.pal_query.clear();
-                    self.pal_sel = 0;
-                }
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                    if ib(ui, "set", "Settings", self.settings.is_some()).clicked() {
-                        self.settings = if self.settings.is_some() { None } else { Some(Section::Sync) };
-                    }
-                    let tip = match &self.sync_state {
-                        SyncState::Off => "Set up sync".to_owned(),
-                        SyncState::Syncing => "Syncing…".to_owned(),
-                        SyncState::Idle => "Sync now".to_owned(),
-                        SyncState::Error(e) => format!("Sync error: {e}"),
-                    };
-                    if ib(ui, "sync", &tip, busy).clicked() {
-                        if self.sync_state == SyncState::Off {
-                            self.settings = Some(Section::Sync);
-                        } else if let Err(e) = self.sync(ctx) {
-                            self.fail(e);
-                        }
-                    }
-                });
-            });
-        self.tour_rects[0] = Some(ribbon.response.rect);
 
         // ---------------- sidebar
         self.tour_rects[1] = None;
@@ -3082,7 +3286,47 @@ impl eframe::App for Notebook {
                     ui.add_space(4.);
                     let collapse_now = std::mem::take(&mut self.collapse);
                     let q = self.query.to_lowercase();
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    // Files, Search and Tags tabs, so the mode is always visible.
+                    if !q.is_empty() && self.side_tab != 2 {
+                        self.side_tab = 1;
+                    } else if q.is_empty() && self.side_tab == 1 {
+                        self.side_tab = 0;
+                    }
+                    ui.add_space(2.);
+                    let before = self.side_tab;
+                    ui.horizontal(|ui| segmented(ui, &mut self.side_tab, &[(0, "Files"), (1, "Search"), (2, "Tags")]));
+                    if self.side_tab != before {
+                        match self.side_tab {
+                            0 => self.query.clear(),
+                            1 => self.focus_search = true,
+                            _ => {}
+                        }
+                    }
+                    ui.add_space(4.);
+                    let list_h = (ui.available_height() - 40.).max(80.);
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+                        if self.side_tab == 2 {
+                            let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+                            for t in self.notes.values() {
+                                for tag in tags(t) {
+                                    *counts.entry(tag).or_default() += 1;
+                                }
+                            }
+                            if counts.is_empty() {
+                                ui.add_space(8.);
+                                ui.label(muted("No tags yet. Write #idea or #work in a note to tag it."));
+                            }
+                            for (tag, n) in counts {
+                                ui.horizontal(|ui| {
+                                    if ui.selectable_label(self.query == tag, egui::RichText::new(&tag).color(p.accent)).clicked() {
+                                        self.query = tag.clone();
+                                        self.side_tab = 1;
+                                    }
+                                    ui.label(muted(n.to_string()).small());
+                                });
+                            }
+                            return;
+                        }
                         if q.is_empty() {
                             let mut tree = Tree::default();
                             for n in self.notes.keys() {
@@ -3173,6 +3417,24 @@ impl eframe::App for Notebook {
                             }
                         }
                     });
+                    // Bottom bar: the things the old icon ribbon held, with words.
+                    ui.separator();
+                    let bar = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.;
+                        let graph = self.view == View::Graph;
+                        if labeled(ui, "today", "Today", "Open today's daily note", false).clicked() {
+                            act = Some(Act::Open(format!("Daily/{}.md", chrono::Local::now().date_naive())));
+                        }
+                        if labeled(ui, "graph", "Graph", "Graph of all notes (Ctrl+G)", graph).clicked() {
+                            self.view = if graph { View::Edit } else { View::Graph };
+                        }
+                        if labeled(ui, "pal", "Commands", "Find a note or run any command (Ctrl+K)", self.palette).clicked() {
+                            self.palette = !self.palette;
+                            self.pal_query.clear();
+                            self.pal_sel = 0;
+                        }
+                    });
+                    self.tour_rects[0] = Some(bar.response.rect);
                 });
             self.tour_rects[1] = Some(side.response.rect);
         }
@@ -3265,48 +3527,42 @@ impl eframe::App for Notebook {
                         }
                     }
                 });
-        } else if !self.doc.name.is_empty() && !self.hide_links && !backlinks.is_empty() && self.view != View::Graph {
-            egui::SidePanel::right("backlinks")
-                .default_width(210.)
-                .width_range(160.0..=360.)
-                .frame(egui::Frame::new().fill(p.side).inner_margin(10.))
+        } else if self.context_visible(&backlinks) {
+            let mut close_panel = false;
+            egui::SidePanel::right("context")
+                .default_width(260.)
+                .width_range(200.0..=420.)
+                .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(12, 10)))
                 .show(ctx, |ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("Linked from ({})", backlinks.len())).strong().color(p.muted));
+                        let links = format!("Links {}", backlinks.len());
+                        let opts = [(0u8, links.as_str()), (1, "Outline"), (2, "Graph")];
+                        segmented(ui, &mut self.ctx_tab, &opts);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Hide this panel").clicked() {
-                                self.hide_links = true;
+                            if ib(ui, "close", "Hide this panel", false).clicked() {
+                                close_panel = true;
                             }
                         });
                     });
-                    ui.add_space(4.);
-                    if backlinks.is_empty() {
-                        ui.label(muted("No other notes link here yet."));
-                        ui.label(egui::RichText::new(format!("Type [[{}]] in another note to link it.", leaf(&self.doc.name))).small().color(p.muted));
-                    }
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    for n in &backlinks {
-                        ui.horizontal(|ui| {
-                            if ui.link(leaf(n)).on_hover_text(format!("{}\nClick to preview, Shift+click to open", stem(n))).clicked() {
-                                // Point the preview at the line that links here.
-                                let at = Some(format!("[[{}", stem(&self.doc.name)));
-                                act = Some(if shift { Act::Jump(n.clone(), at) } else { Act::Peek(n.clone(), at) });
-                            }
-                            let f = folder_of(n);
-                            if !f.is_empty() {
-                                ui.label(egui::RichText::new(f.trim_end_matches('/')).small().color(p.muted));
-                            }
-                        });
-                    }
+                    ui.add_space(8.);
+                    egui::ScrollArea::vertical().id_salt("context").auto_shrink([false, false]).show(ui, |ui| match self.ctx_tab {
+                        1 => self.outline_tab(ui, &mut act),
+                        2 => self.local_graph(ui, &backlinks, &mut act),
+                        _ => self.links_tab(ui, &backlinks, &mut act),
+                    });
                 });
+            if close_panel {
+                self.hide_links = true;
+            }
         }
-
         // ---------------- status bar
         let status_bar = egui::TopBottomPanel::bottom("status")
             .frame(egui::Frame::new().fill(p.ribbon).inner_margin(egui::Margin::symmetric(10, 3)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if ib(ui, "set", "Settings", self.settings.is_some()).clicked() {
+                        self.settings = if self.settings.is_some() { None } else { Some(Section::Appearance) };
+                    }
                     let vname = self.vault.root.file_name().map_or(String::new(), |n| n.to_string_lossy().into());
                     let vaults: Vec<PathBuf> = self.prefs.recent.iter().skip(1).cloned().collect();
                     ui.menu_button(egui::RichText::new(format!("{vname} ⌄")).family(egui::FontFamily::Name("bold".into())).size(13.), |ui| {
@@ -3415,6 +3671,9 @@ impl eframe::App for Notebook {
                 let mut close: Option<String> = None;
                 egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        if ib(ui, "files", if self.sidebar { "Hide the sidebar (Ctrl+\\)" } else { "Show the sidebar (Ctrl+\\)" }, false).clicked() {
+                            self.sidebar = !self.sidebar;
+                        }
                         for tab in self.tabs.clone() {
                             let mut title = leaf(&tab).to_owned();
                             if title.chars().count() > 22 {
@@ -3588,13 +3847,13 @@ impl eframe::App for Notebook {
                                     ui.close_menu();
                                 }
                             });
-                            if self.hide_links && !backlinks.is_empty() && ui.button(format!("Linked from {}", backlinks.len())).on_hover_text("Show the notes that link here").clicked() {
+                            if self.hide_links && ui.button(format!("Links {} · Outline", backlinks.len())).on_hover_text("Show the side panel with links, outline and a local graph").clicked() {
                                 self.hide_links = false;
                             }
                         });
                     });
-                    // Outgoing links, by note name, once each.
-                    let outgoing = unique_raw_links(&self.doc.text);
+                    // Outgoing links, by note name, once each, unless the side panel lists them.
+                    let outgoing = if self.context_visible(&backlinks) || self.peek.is_some() { Vec::new() } else { unique_raw_links(&self.doc.text) };
                     if !outgoing.is_empty() {
                         let shift = ui.input(|i| i.modifiers.shift);
                         ui.horizontal_wrapped(|ui| {
@@ -4320,6 +4579,7 @@ impl Notebook {
                                     ("Ctrl+O, Ctrl+Shift+F", "Search notes"),
                                     ("Ctrl+G", "Graph view"),
                                     ("Ctrl+W", "Close tab"),
+                                    ("Ctrl+\\", "Show or hide the sidebar"),
                                     ("Ctrl+S", "Save and sync now"),
                                     ("Ctrl+Shift+L", "Copy a link to the line or selection"),
                                     ("[[", "Link a note, or part of one with [[Note#Heading]]"),
