@@ -192,6 +192,10 @@ fn inline(s: &str, st: &mut [Style], base: Style) {
                 if let Some(j) = s[i + 2..].find("]]").map(|j| i + 2 + j) {
                     fill(&mut st[i..i + 2], link_marker);
                     fill(&mut st[i + 2..j], Style { kind: Kind::Link, ..base });
+                    // `[[target|label]]` shows its label: the target and bar are syntax.
+                    if let Some(bar) = s[i + 2..j].find('|') {
+                        fill(&mut st[i + 2..i + 3 + bar], link_marker);
+                    }
                     fill(&mut st[j..j + 2], link_marker);
                     i = j + 2;
                     continue;
@@ -287,6 +291,8 @@ mod tests {
     fn links_code_tags_and_ids() {
         assert_eq!(of("see [[Plan#Goals]] now", Kind::Link), vec!["Plan#Goals"]);
         assert_eq!(of("see [[Plan]] now", Kind::LinkMarker), vec!["[[", "]]"]);
+        assert_eq!(of("see [[Projects/Plan|the plan]] now", Kind::Link), vec!["the plan"]);
+        assert_eq!(of("see [[Projects/Plan|the plan]] now", Kind::LinkMarker), vec!["[[Projects/Plan|", "]]"]);
         assert_eq!(of("a [site](https://x.y) b", Kind::Link), vec!["site"]);
         assert_eq!(of("a [site](https://x.y) b", Kind::LinkMarker), vec!["[", "](https://x.y)"]);
         assert_eq!(of("run `cargo **x**` ok", Kind::Code), vec!["cargo **x**"]);

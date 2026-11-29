@@ -541,11 +541,22 @@ const READABLE: f32 = 760.;
 const EDITOR_SIZE: f32 = 14.5;
 /// Lay out Markdown source with its syntax highlighted. The text itself is unchanged, so
 /// cursor positions stay the same as in plain text.
-fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
+/// Lay out the editor's Markdown with styling. With `live` set, syntax characters (`#`,
+/// `**`, link brackets and targets, block IDs) outside `active` (the byte range of the lines
+/// being edited) are drawn invisibly, so the note reads as formatted text while every
+/// character stays in place for editing.
+fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32, live: bool, active: Option<std::ops::Range<usize>>) -> std::sync::Arc<egui::Galley> {
     use emerald::markdown::{styles, Kind};
     let p = pal();
     let mut job = egui::text::LayoutJob::default();
     for (r, st) in styles(text) {
+        // A task's empty box `[ ]` stays: it is the checkbox people see.
+        let hide = live && matches!(st.kind, Kind::Marker | Kind::LinkMarker | Kind::BlockId) && (!st.mono || &text[r.clone()] == "`") && &text[r.clone()] != "[ ]" && !active.as_ref().is_some_and(|a| r.start < a.end && r.end > a.start);
+        if hide {
+            let row = if st.heading > 0 { [22., 19., 16.5, 15.5][(st.heading as usize - 1).min(3)] * 1.45 } else { EDITOR_SIZE * 1.5 };
+            job.append(&text[r], 0., egui::TextFormat { font_id: egui::FontId::proportional(0.5), color: Color32::TRANSPARENT, line_height: Some(row), valign: egui::Align::Center, ..Default::default() });
+            continue;
+        }
         let mono = st.mono;
         let size = match st.heading {
             1 => 22.,
@@ -1346,6 +1357,9 @@ struct Prefs {
     /// Show Markdown source plainly in the editor, without highlighting.
     #[serde(default)]
     plain_editor: bool,
+    /// Show all Markdown syntax while editing instead of hiding it away from the cursor.
+    #[serde(default)]
+    no_live_preview: bool,
     /// This computer serves vaults to the other devices while Emerald is open.
     #[serde(default)]
     host: Option<HostPrefs>,
@@ -3812,8 +3826,9 @@ impl eframe::App for Notebook {
                     }
                     // Toolbar.
                     ui.horizontal(|ui| {
-                        ui.selectable_value(&mut self.view, View::Edit, "Edit");
-                        ui.selectable_value(&mut self.view, View::Preview, "Preview");
+                        if self.view == View::Preview && ui.button("✎ Back to editing").on_hover_text("You're in reading view").clicked() {
+                            self.view = View::Edit;
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.menu_button("•••", |ui| {
                                 if ui.button("Rename").clicked() {
@@ -3827,6 +3842,10 @@ impl eframe::App for Notebook {
                                 }
                                 if ui.button("Duplicate").clicked() {
                                     act = Some(Act::Duplicate(self.doc.name.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.button(if self.view == View::Preview { "Edit" } else { "Reading view" }).on_hover_text("Rendered, read-only view of the note").clicked() {
+                                    self.view = if self.view == View::Preview { View::Edit } else { View::Preview };
                                     ui.close_menu();
                                 }
                                 if ui.button("Save now").on_hover_text("Save and sync now. Notes also save and sync when you pause for a few seconds").clicked() {
@@ -4069,13 +4088,27 @@ impl Notebook {
             }
         }
         let plain = self.prefs.plain_editor;
+        let live = !self.prefs.no_live_preview;
+        // The lines holding the cursor or selection show their Markdown; the rest read as formatted.
+        let active = if ui.memory(|m| m.has_focus(eid)) {
+            egui::TextEdit::load_state(ui.ctx(), eid).and_then(|st| st.cursor.char_range()).map(|c| {
+                let (a, b) = (c.primary.index.min(c.secondary.index), c.primary.index.max(c.secondary.index));
+                let byte = |ci: usize| self.doc.text.char_indices().nth(ci).map_or(self.doc.text.len(), |x| x.0);
+                let (a, b) = (byte(a), byte(b));
+                let start = self.doc.text[..a].rfind('\n').map_or(0, |i| i + 1);
+                let end = self.doc.text[b..].find('\n').map_or(self.doc.text.len(), |i| b + i);
+                start..end + 1
+            })
+        } else {
+            None
+        };
         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
             if plain {
                 let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::FontId::proportional(EDITOR_SIZE), pal().text, wrap);
                 job.sections.iter_mut().for_each(|s| s.format.line_height = Some(EDITOR_SIZE * 1.5));
                 ui.fonts(|f| f.layout_job(job))
             } else {
-                markdown_galley(ui, text, wrap)
+                markdown_galley(ui, text, wrap, live, active.clone())
             }
         };
         let out = egui::TextEdit::multiline(&mut self.doc.text)
@@ -4559,6 +4592,13 @@ impl Notebook {
                                     let mut on = !self.prefs.full_width;
                                     if toggle(ui, &mut on).changed() {
                                         self.prefs.full_width = !on;
+                                        save_json(prefs_file(), &self.prefs);
+                                    }
+                                });
+                                setting(ui, "Live preview", "Hide Markdown symbols except on the line you're editing, so notes read as formatted text.", |ui| {
+                                    let mut on = !self.prefs.no_live_preview;
+                                    if toggle(ui, &mut on).changed() {
+                                        self.prefs.no_live_preview = !on;
                                         save_json(prefs_file(), &self.prefs);
                                     }
                                 });
