@@ -3,7 +3,11 @@
 use super::*;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/Galitube-Developement/Emerald/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/Galitube-Developement/Emerald/releases?per_page=30";
+/// Release notes end here; what follows is the same install text on every release.
+const NOTES_END: &str = "<!-- end of changes -->";
+/// The install text that releases before the changelog carried instead of notes.
+const OLD_BOILERPLATE: &str = "Rust Markdown client and self-hosted sync server.";
 
 /// A newer release than the one running.
 #[derive(Clone, Debug)]
@@ -12,7 +16,9 @@ pub struct Release {
     pub version: String,
     /// The release page, for reading the notes or downloading by hand.
     pub page: String,
-    pub notes: String,
+    /// What changed, newest version first: every release after the running one, as
+    /// `(version, Markdown notes)`. Releases without notes are left out.
+    pub changes: Vec<(String, String)>,
     /// The client installer for this computer and the checksum list, when the release has them.
     installer: Option<(String, String)>,
     sums: Option<String>,
@@ -78,26 +84,41 @@ fn installer_name() -> Option<&'static str> {
     }
 }
 /// Ask GitHub for the latest release. `None` means this version is up to date.
+/// `EMERALD_PRETEND_VERSION` makes the check act as that version, to try the update window.
 pub fn check() -> Result<Option<Release>> {
-    check_at(LATEST, env!("CARGO_PKG_VERSION"))
+    let current = std::env::var("EMERALD_PRETEND_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
+    check_at(RELEASES, &current)
+}
+/// The changes part of a release's notes, without the install text after it.
+fn changes_of(body: &str) -> Option<String> {
+    let notes = body.split(NOTES_END).next().unwrap_or_default().trim();
+    (!notes.is_empty() && !notes.starts_with(OLD_BOILERPLATE)).then(|| notes.to_owned())
 }
 fn check_at(url: &str, current: &str) -> Result<Option<Release>> {
-    let r: GhRelease = client(15)?
+    let list: Vec<GhRelease> = client(15)?
         .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()?
         .error_for_status()?
         .json()?;
-    if r.draft || r.prerelease || !newer(current, &r.tag_name) {
+    let mut newer_ones: Vec<GhRelease> = list.into_iter().filter(|r| !r.draft && !r.prerelease && newer(current, &r.tag_name)).collect();
+    newer_ones.sort_by_key(|r| std::cmp::Reverse(parse(&r.tag_name)));
+    let mut newer_ones = newer_ones.into_iter();
+    let Some(r) = newer_ones.next() else {
         return Ok(None);
-    }
+    };
+    let version = |tag: &str| tag.trim_start_matches(['v', 'V']).to_owned();
+    let changes = std::iter::once(&r)
+        .chain(newer_ones.as_slice())
+        .filter_map(|x| Some((version(&x.tag_name), changes_of(x.body.as_deref()?)?)))
+        .collect();
     let url_of = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
     Ok(Some(Release {
-        version: r.tag_name.trim_start_matches(['v', 'V']).to_owned(),
+        version: version(&r.tag_name),
         installer: installer_name().and_then(|n| Some((n.to_owned(), url_of(n)?))),
         sums: url_of("SHA256SUMS"),
-        page: r.html_url,
-        notes: r.body.unwrap_or_default(),
+        changes,
+        page: r.html_url.clone(),
     }))
 }
 /// The expected SHA-256 of `name` in a `sha256sum` listing.
@@ -210,6 +231,44 @@ mod tests {
         assert_eq!(expected_hash(sums, "Emerald-Client_macOS_Arm64.dmg"), None);
     }
     #[test]
+    fn notes_skip_install_text_and_old_boilerplate() {
+        assert_eq!(changes_of("- Fixed a bug
+
+<!-- end of changes -->
+
+Install it.").as_deref(), Some("- Fixed a bug"));
+        assert_eq!(changes_of("Rust Markdown client and self-hosted sync server. Install the client."), None);
+        assert_eq!(changes_of("<!-- end of changes -->
+Install it."), None);
+        assert_eq!(changes_of("Hand-written notes").as_deref(), Some("Hand-written notes"));
+    }
+    #[test]
+    fn changes_cover_every_newer_release() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let rel = |tag: &str, body: &str| serde_json::json!({"tag_name": tag, "html_url": "p", "body": body});
+        let list = serde_json::json!([
+            rel("v2.3.0", "- C
+<!-- end of changes -->
+Install"),
+            rel("v2.2.6", "Rust Markdown client and self-hosted sync server."),
+            rel("v2.4.0", "- D"),
+            rel("v2.2.5", "- B"),
+            rel("v2.2.4", "- A"),
+        ]);
+        listener.set_nonblocking(true).unwrap();
+        std::thread::spawn(move || {
+            let app = axum::Router::new().route("/list", axum::routing::get(move || async move { axum::Json(list) }));
+            tokio::runtime::Runtime::new().unwrap().block_on(async move {
+                axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
+            })
+        });
+        let r = check_at(&format!("{base}/list"), "2.2.4").unwrap().expect("newer release");
+        assert_eq!(r.version, "2.4.0");
+        let got: Vec<_> = r.changes.iter().map(|(v, n)| (v.as_str(), n.as_str())).collect();
+        assert_eq!(got, [("2.4.0", "- D"), ("2.3.0", "- C"), ("2.2.5", "- B")]);
+    }
+    #[test]
     fn downloads_are_verified() {
         // A fake GitHub: the release API, the checksum list and the installer.
         let installer = b"installer bytes".to_vec();
@@ -219,13 +278,13 @@ mod tests {
         for (hash, ok) in [(good, true), ("0".repeat(64), false)] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
-            let release = serde_json::json!({
+            let release = serde_json::json!([{
                 "tag_name": "v99.0.0", "html_url": format!("{base}/page"), "body": "notes",
                 "assets": [
                     {"name": name, "browser_download_url": format!("{base}/installer")},
                     {"name": "SHA256SUMS", "browser_download_url": format!("{base}/sums")},
                 ]
-            });
+            }]);
             let sums = format!("{hash}  {name}\n");
             let body = installer.clone();
             listener.set_nonblocking(true).unwrap();

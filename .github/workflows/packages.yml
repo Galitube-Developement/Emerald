@@ -39,6 +39,9 @@ jobs:
             echo "release=${{ github.event_name == 'push' }}" >> "$GITHUB_OUTPUT"
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check the changelog has notes for this release
+        if: steps.check.outputs.release == 'true'
+        run: bash packaging/changelog.sh "${{ steps.check.outputs.tag }}"
 
   packages:
     needs: version
@@ -98,6 +101,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: source
       - uses: actions/download-artifact@v4
         with:
           pattern: emerald-*
@@ -123,4 +129,14 @@ jobs:
           sha256sum "${assets[@]}" > SHA256SUMS
           # On a tag push the tag exists; on main, the release creates it at this commit.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then target=(--verify-tag); else target=(--target "$GITHUB_SHA"); fi
-          gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes "Rust Markdown client and self-hosted sync server. Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
+          # The version's CHANGELOG.md section comes first; Emerald shows the part before the
+          # marker under "What's new" when it offers the update.
+          {
+            bash ../source/packaging/changelog.sh "$TAG" ../source/CHANGELOG.md
+            printf '
+<!-- end of changes -->
+
+'
+            echo "Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
+          } > ../notes.md
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes-file ../notes.md

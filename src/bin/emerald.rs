@@ -2263,10 +2263,20 @@ impl Notebook {
         let (_, close) = dialog(ctx, "update", "Update available", 440., !downloading, |ui| {
             ui.heading(format!("Emerald {} is available", rel.version));
             ui.label(muted(format!("You have version {}.", env!("CARGO_PKG_VERSION"))));
-            if !rel.notes.trim().is_empty() {
-                ui.add_space(4.);
-                egui::ScrollArea::vertical().max_height(160.).show(ui, |ui| {
-                    CommonMarkViewer::new().show(ui, &mut self.cache, &rel.notes);
+            ui.add_space(8.);
+            ui.label(egui::RichText::new("What's new").strong().color(p.text));
+            if rel.changes.is_empty() {
+                ui.label(muted("This release has no notes. The release page may say more."));
+            } else {
+                let several = rel.changes.len() > 1;
+                egui::ScrollArea::vertical().id_salt("update-changes").max_height(260.).show(ui, |ui| {
+                    for (version, notes) in &rel.changes {
+                        if several {
+                            ui.add_space(4.);
+                            ui.label(egui::RichText::new(format!("Version {version}")).color(p.muted));
+                        }
+                        CommonMarkViewer::new().show(ui, &mut self.cache, notes);
+                    }
                 });
             }
             ui.add_space(6.);
