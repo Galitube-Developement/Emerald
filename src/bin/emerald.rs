@@ -480,6 +480,117 @@ fn split_target(raw: &str) -> (Option<String>, Option<String>) {
 fn links(text: &str) -> impl Iterator<Item = String> + '_ {
     raw_links(text).filter_map(|r| split_target(r).0)
 }
+/// Marks the link picker's "Create note" row.
+const NEW_LINK: &str = "\u{1}new:";
+/// What Enter does on a list line: the text and cursor after continuing the list, or after
+/// ending it when the item is empty. `None` when the cursor isn't in a list item.
+fn continue_list(text: &str, at: usize) -> Option<(String, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = at.min(chars.len());
+    let start = chars[..at].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+    let end = chars[start..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| start + i);
+    let line: String = chars[start..end].iter().collect();
+    let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let rest = &line[indent.len()..];
+    let (marker, next) = if let Some(r) = ["- [ ] ", "- [x] ", "- [X] ", "* [ ] ", "* [x] "].iter().find(|m| rest.starts_with(**m)) {
+        (r.to_string(), format!("{}[ ] ", &r[..2]))
+    } else if let Some(m) = ["- ", "* ", "+ ", "> "].iter().find(|m| rest.starts_with(**m)) {
+        (m.to_string(), m.to_string())
+    } else {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let after = &rest[digits.len()..];
+        let dot = [". ", ") "].iter().find(|d| after.starts_with(**d))?;
+        let n: u64 = digits.parse().ok()?;
+        (format!("{digits}{dot}"), format!("{}{dot}", n + 1))
+    };
+    let body_at = start + indent.chars().count() + marker.chars().count();
+    if at < body_at {
+        return None;
+    }
+    let mut out: String;
+    if rest[marker.len()..].trim().is_empty() {
+        // Enter on an empty item ends the list.
+        out = chars[..start].iter().collect();
+        let pos = out.chars().count();
+        out.extend(chars[end..].iter());
+        return Some((out, pos));
+    }
+    out = chars[..at].iter().collect();
+    out.push('\n');
+    out.push_str(&indent);
+    out.push_str(&next);
+    let pos = out.chars().count();
+    out.extend(chars[at..].iter());
+    Some((out, pos))
+}
+/// Finds the note a link means, the way Obsidian does: `[[Plan]]` written in
+/// `Projects/Roadmap.md` reaches `Projects/Plan.md`, or any `Plan.md` in the vault when
+/// the name is unique. Build one per pass over many links; it indexes note names once.
+struct Links<'a> {
+    names: std::collections::BTreeSet<&'a str>,
+    /// Lowercase file name (`plan.md`) -> every note with that name.
+    by_leaf: std::collections::HashMap<String, Vec<&'a str>>,
+}
+impl<'a> Links<'a> {
+    fn new(names: impl IntoIterator<Item = &'a String>) -> Self {
+        let mut l = Links { names: Default::default(), by_leaf: Default::default() };
+        for n in names {
+            l.names.insert(n.as_str());
+            l.by_leaf.entry(leaf_file(n).to_lowercase()).or_default().push(n.as_str());
+        }
+        l
+    }
+    fn exists(&self, n: &str) -> bool {
+        self.names.contains(n)
+    }
+    /// The note `target` (a `Name.md` from `split_target`) means when written in `from`.
+    /// A target nothing matches is returned unchanged, so following it creates that note.
+    fn resolve(&self, from: &str, target: &str) -> String {
+        // The linking note's own folder first, as in Obsidian, then the path as written.
+        let near = format!("{}{target}", folder_of(from));
+        if self.exists(&near) {
+            return near;
+        }
+        if self.exists(target) {
+            return target.to_owned();
+        }
+        let low = target.to_lowercase();
+        let Some(found) = self.by_leaf.get(leaf_file(&low)) else {
+            return target.to_owned();
+        };
+        // `[[Website/Plan]]` must match the end of the path, not just the file name.
+        let tail = format!("/{low}");
+        let here = folder_of(from);
+        found
+            .iter()
+            .filter(|n| {
+                let l = n.to_lowercase();
+                l == low || l.ends_with(&tail)
+            })
+            // Closest to the linking note first, then the shortest path, as Obsidian does.
+            .min_by_key(|n| (std::cmp::Reverse(shared_folders(here, folder_of(n))), n.len(), n.to_string()))
+            .map_or_else(|| target.to_owned(), |n| n.to_string())
+    }
+    /// The notes `text` (written in `from`) links to, resolved, once each.
+    fn targets(&self, from: &str, text: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for t in links(text) {
+            let n = self.resolve(from, &t);
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        out
+    }
+}
+/// `Projects/Plan.md` -> `Plan.md`.
+fn leaf_file(n: &str) -> &str {
+    n.rsplit('/').next().unwrap_or(n)
+}
+/// How many leading folders two folder paths (`a/b/`) have in common.
+fn shared_folders(a: &str, b: &str) -> usize {
+    a.split_terminator('/').zip(b.split_terminator('/')).take_while(|(x, y)| x == y).count()
+}
 /// Links in first-seen order without repeats.
 #[cfg(test)]
 fn unique_links(text: &str) -> Vec<String> {
@@ -846,6 +957,42 @@ mod tests {
         assert_eq!(link_at("x\n[[Zé]]", 4).as_deref(), Some("Zé"));
     }
     #[test]
+    fn enter_continues_and_ends_lists() {
+        assert_eq!(continue_list("- Eggs", 6), Some(("- Eggs\n- ".into(), 9)));
+        assert_eq!(continue_list("  * a", 5), Some(("  * a\n  * ".into(), 10)));
+        assert_eq!(continue_list("1. one", 6), Some(("1. one\n2. ".into(), 10)));
+        assert_eq!(continue_list("- [x] done", 10), Some(("- [x] done\n- [ ] ".into(), 17)));
+        assert_eq!(continue_list("x\n- \ny", 4), Some(("x\n\ny".into(), 2)));
+        assert_eq!(continue_list("plain", 5), None);
+        assert_eq!(continue_list("- a", 1), None);
+        assert_eq!(continue_list("-not a list", 11), None);
+    }
+    #[test]
+    fn short_links_find_notes_like_obsidian() {
+        let names: Vec<String> = ["Projects/Website/Roadmap.md", "Projects/Website/Design system.md", "Reading/Deep Work.md", "Reading/Atomic Habits.md", "Plan.md", "Work/Plan.md", "Home/Plan.md", "Home/Kids/Plan.md"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let l = Links::new(&names);
+        // Same folder.
+        assert_eq!(l.resolve("Projects/Website/Roadmap.md", "Design system.md"), "Projects/Website/Design system.md");
+        assert_eq!(l.resolve("Reading/Deep Work.md", "Atomic Habits.md"), "Reading/Atomic Habits.md");
+        // Unique name anywhere, any case.
+        assert_eq!(l.resolve("Daily/2026-11-20.md", "deep work.md"), "Reading/Deep Work.md");
+        // Full paths still work.
+        assert_eq!(l.resolve("Daily/x.md", "Reading/Deep Work.md"), "Reading/Deep Work.md");
+        // Ambiguous names: exact path first, then the closest folder, then the shortest path.
+        assert_eq!(l.resolve("Daily/x.md", "Plan.md"), "Plan.md");
+        assert_eq!(l.resolve("Home/Kids/Notes.md", "Plan.md"), "Home/Kids/Plan.md");
+        assert_eq!(l.resolve("Home/Notes.md", "Plan.md"), "Home/Plan.md");
+        // A partial path matches the end of a note's path.
+        assert_eq!(l.resolve("x.md", "Kids/Plan.md"), "Home/Kids/Plan.md");
+        assert_eq!(l.resolve("x.md", "Website/Roadmap.md"), "Projects/Website/Roadmap.md");
+        // Nothing matches: unchanged, so following it creates the note.
+        assert_eq!(l.resolve("Projects/Website/Roadmap.md", "Launch checklist.md"), "Launch checklist.md");
+        assert_eq!(l.targets("Projects/Website/Roadmap.md", "[[Design system]] [[Design system#Colors]] [[Deep Work]]"), vec!["Projects/Website/Design system.md", "Reading/Deep Work.md"]);
+    }
+    #[test]
     fn wiki_links_become_markdown() {
         assert_eq!(wiki_to_md("see [[Work/Plan]]."), "see [Plan](<emerald:Work/Plan>).");
         assert_eq!(wiki_to_md("[[A|the a]]"), "[the a](<emerald:A>)");
@@ -992,6 +1139,9 @@ struct Session {
     /// Folders the user collapsed in the file tree, as `Projects/2026/`. New folders start open.
     #[serde(default)]
     closed: std::collections::BTreeSet<String>,
+    /// Notes opened most recently, newest first, for the command palette.
+    #[serde(default)]
+    recent: Vec<String>,
 }
 fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Emerald"))
@@ -1227,6 +1377,8 @@ struct Notebook {
     notes: BTreeMap<String, String>,
     doc: Document,
     tabs: Vec<String>,
+    /// Notes opened most recently, newest first.
+    recent: Vec<String>,
     view: View,
     // sidebar
     sidebar: bool,
@@ -1351,6 +1503,7 @@ impl Notebook {
             notes: Default::default(),
             doc: Default::default(),
             tabs: Vec::new(),
+            recent: Vec::new(),
             view: View::Edit,
             sidebar: true,
             sort: SortMode::NameAsc,
@@ -1449,6 +1602,7 @@ impl Notebook {
             app.sort = if session.sort == SortMode::NameAsc && session.sort_desc { SortMode::NameDesc } else { session.sort };
             app.hide_links = session.hide_links;
             app.closed = session.closed.clone();
+            app.recent = session.recent.clone();
             app.tabs = session.tabs.iter().filter(|t| app.notes.contains_key(*t)).cloned().collect();
             let active = if app.tabs.contains(&session.active) { Some(session.active.clone()) } else { app.tabs.last().cloned() };
             if let Some(a) = active {
@@ -1468,6 +1622,7 @@ impl Notebook {
             sort: self.sort,
             hide_links: self.hide_links,
             closed: self.closed.clone(),
+            recent: self.recent.clone(),
         }
     }
     fn say(&mut self, m: impl Into<String>) {
@@ -1819,6 +1974,9 @@ impl Notebook {
         if !self.tabs.contains(&n) {
             self.tabs.push(n.clone());
         }
+        self.recent.retain(|r| *r != n);
+        self.recent.insert(0, n.clone());
+        self.recent.truncate(20);
         self.doc = Document { name: n, text, saved, dirty: false };
         self.title = leaf(&self.doc.name).to_owned();
         self.focus_editor = true;
@@ -1869,7 +2027,7 @@ impl Notebook {
         if let Some(t) = self.times.remove(&old) {
             self.times.insert(to.clone(), t);
         }
-        for t in &mut self.tabs {
+        for t in self.tabs.iter_mut().chain(self.recent.iter_mut()) {
             if *t == old {
                 *t = to.clone()
             }
@@ -1929,7 +2087,7 @@ impl Notebook {
     /// can be written, and links within the open note jump there.
     fn link_act(&self, from: &str, raw: &str, full: bool) -> Act {
         let (note, anchor) = split_target(raw);
-        let note = note.unwrap_or_else(|| from.to_owned());
+        let note = note.map_or_else(|| from.to_owned(), |n| self.resolve(from, &n));
         let exists = self.notes.contains_key(&note) || note == self.doc.name;
         if full || !exists || (note == self.doc.name && from == self.doc.name) {
             Act::Jump(note, anchor)
@@ -1987,10 +2145,40 @@ impl Notebook {
         ctx.copy_text(format!("[[{note}#{anchor}]]"));
         self.say("Copied a link to this line. Paste it into any note.");
     }
+    /// What to type inside `[[ ]]` to reach `m` (a note, `Note#Heading` or a new name) from
+    /// the open note: just its name when that is enough, else its full path.
+    fn link_text(&self, m: &str) -> String {
+        if let Some(n) = m.strip_prefix(NEW_LINK) {
+            return n.to_owned();
+        }
+        let (note, anchor) = match m.split_once('#') {
+            Some((n, a)) => (n, Some(a)),
+            None => (m, None),
+        };
+        let note = if note.is_empty() {
+            String::new()
+        } else {
+            let full = note_name(note);
+            let short = leaf(&full);
+            if self.resolve(&self.doc.name, &note_name(short)) == full { short.to_owned() } else { stem(&full).to_owned() }
+        };
+        match anchor {
+            Some(a) => format!("{note}#{a}"),
+            None => note,
+        }
+    }
+    /// The note a link target (`Name.md`) written in `from` means. See [`Links`].
+    fn resolve(&self, from: &str, target: &str) -> String {
+        self.link_index().resolve(from, target)
+    }
+    fn link_index(&self) -> Links<'_> {
+        Links::new(self.notes.keys().chain((!self.notes.contains_key(&self.doc.name) && !self.doc.name.is_empty()).then_some(&self.doc.name)))
+    }
     fn backlinks_of(&self, name: &str) -> Vec<String> {
+        let idx = self.link_index();
         self.notes
             .iter()
-            .filter(|(n, t)| n.as_str() != name && links(t).any(|p| p == name))
+            .filter(|(n, t)| n.as_str() != name && links(t).any(|p| idx.resolve(n, &p) == name))
             .map(|(n, _)| n.clone())
             .collect()
     }
@@ -2157,11 +2345,13 @@ impl Notebook {
         let p = pal();
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let r = response.rect;
+        let idx = self.link_index();
         let all_edges: Vec<(String, String)> = self
             .notes
             .iter()
-            .flat_map(|(a, t)| links(t).filter(|l| self.notes.contains_key(l) && l != a).map(|l| (a.clone(), l)).collect::<Vec<_>>())
+            .flat_map(|(a, t)| idx.targets(a, t).into_iter().filter(|l| self.notes.contains_key(l) && l != a).map(|l| (a.clone(), l)).collect::<Vec<_>>())
             .collect();
+        drop(idx);
         let f = self.gfilter.to_lowercase();
         let cur = self.doc.name.clone();
         let names: Vec<String> = self
@@ -3138,7 +3328,7 @@ impl eframe::App for Notebook {
                             ui.label(muted("Links:"));
                             for raw in outgoing {
                                 let (note, anchor) = split_target(&raw);
-                                let n = note.unwrap_or_else(|| self.doc.name.clone());
+                                let n = note.map_or_else(|| self.doc.name.clone(), |n| self.resolve(&self.doc.name, &n));
                                 let exists = self.notes.contains_key(&n) || n == self.doc.name;
                                 let label = target_label(&n, anchor.as_deref());
                                 let text = if exists { egui::RichText::new(label) } else { egui::RichText::new(format!("{label} (new)")).color(p.muted) };
@@ -3271,16 +3461,25 @@ impl Notebook {
                 // After `#`, suggest that note's headings.
                 Some((_, _, q)) if q.contains('#') => {
                     let (n, h) = q.split_once('#').unwrap_or((q, ""));
-                    let text = if n.trim().is_empty() { Some(&cur_text) } else { notes.get(&note_name(n)).or((note_name(n) == cur_name).then_some(&cur_text)) };
+                    let target = Links::new(notes.keys()).resolve(&cur_name, &note_name(n));
+                    let text = if n.trim().is_empty() { Some(&cur_text) } else { notes.get(&target).or((target == cur_name).then_some(&cur_text)) };
                     let Some(text) = text else { return Vec::new() };
                     let mut m: Vec<(i32, String)> = text.lines().filter_map(heading).filter_map(|(_, t)| fuzzy(t, h).map(|s| (s, format!("{n}#{t}")))).collect();
                     m.sort_by(|a, b| b.0.cmp(&a.0));
                     m.into_iter().take(6).map(|x| x.1).collect()
                 }
                 Some((_, _, q)) => {
-                    let mut m: Vec<(i32, String)> = notes.keys().filter_map(|n| fuzzy(stem(n), q).map(|s| (s, n.clone()))).collect();
+                    // Never suggest the note being written in.
+                    let mut m: Vec<(i32, String)> = notes.keys().filter(|n| **n != cur_name).filter_map(|n| fuzzy(stem(n), q).map(|s| (s, n.clone()))).collect();
                     m.sort_by(|a, b| b.0.cmp(&a.0));
-                    m.into_iter().take(6).map(|x| x.1).collect()
+                    let mut out: Vec<String> = m.into_iter().take(6).map(|x| x.1).collect();
+                    // Offer to create the note when nothing has exactly that name.
+                    let typed = q.trim();
+                    let low = typed.to_lowercase();
+                    if !typed.is_empty() && !notes.keys().any(|n| leaf(n).to_lowercase() == low || stem(n).to_lowercase() == low) {
+                        out.push(format!("{NEW_LINK}{typed}"));
+                    }
+                    out
                 }
                 None => Vec::new(),
             }
@@ -3321,6 +3520,21 @@ impl Notebook {
             }
             if esc {
                 self.pick = None;
+            }
+        }
+        // Enter continues a list ("- ", "1. ", "- [ ] "), or ends it on an empty item.
+        if insert.is_none() && (self.pick.is_none() || matches.is_empty()) && ui.memory(|m| m.has_focus(eid)) && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.is_none()) {
+            if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), eid) {
+                if let Some(c) = st.cursor.char_range().filter(|c| c.primary == c.secondary) {
+                    if let Some((text, pos)) = continue_list(&self.doc.text, c.primary.index) {
+                        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        self.doc.text = text;
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(pos))));
+                        st.store(ui.ctx(), eid);
+                        self.doc.dirty = true;
+                        self.last_edit = Some(Instant::now());
+                    }
+                }
             }
         }
         let plain = self.prefs.plain_editor;
@@ -3405,9 +3619,10 @@ impl Notebook {
                     for (i, m) in matches.iter().enumerate() {
                         ui.horizontal(|ui| {
                             // A heading reads as "Risks  in Plan"; a note as "Plan  Projects".
-                            let (main, side) = match m.split_once('#') {
-                                Some((n, h)) => (h.to_owned(), if n.is_empty() { "in this note".to_owned() } else { format!("in {}", leaf(n)) }),
-                                None => (leaf(m).to_owned(), folder_of(m).trim_end_matches('/').to_owned()),
+                            let (main, side) = match (m.strip_prefix(NEW_LINK), m.split_once('#')) {
+                                (Some(n), _) => (format!("+ Create \"{n}\""), "new note".to_owned()),
+                                (None, Some((n, h))) => (h.to_owned(), if n.is_empty() { "in this note".to_owned() } else { format!("in {}", leaf(n)) }),
+                                (None, None) => (leaf(m).to_owned(), folder_of(m).trim_end_matches('/').to_owned()),
                             };
                             if ui.selectable_label(i == self.pick_sel, main).clicked() {
                                 insert = Some(m.clone())
@@ -3423,7 +3638,7 @@ impl Notebook {
             if let Some(m) = insert.take() {
                 let chars: Vec<char> = self.doc.text.chars().collect();
                 let mut text: String = chars[..s].iter().collect();
-                text.push_str(stem(&m));
+                text.push_str(&self.link_text(&m));
                 text.push_str("]]");
                 let end = text.chars().count();
                 // Skip a closing "]]" the user already typed.
@@ -3548,7 +3763,7 @@ impl Notebook {
         let mut shown: Vec<(String, String, String, bool)> = Vec::new();
         if q.is_empty() {
             // Recently opened notes first.
-            for t in self.tabs.iter().rev().filter(|t| **t != self.doc.name).take(5) {
+            for t in self.recent.iter().filter(|t| **t != self.doc.name && self.notes.contains_key(*t)).take(6) {
                 shown.push((leaf(t).to_owned(), folder_of(t).trim_end_matches('/').to_owned(), format!("note:{t}"), true));
             }
         } else {
