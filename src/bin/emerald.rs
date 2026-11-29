@@ -530,6 +530,78 @@ fn split_target(raw: &str) -> (Option<String>, Option<String>) {
 fn links(text: &str) -> impl Iterator<Item = String> + '_ {
     raw_links(text).filter_map(|r| split_target(r).0)
 }
+/// A stretch of two versions of a note: lines both share, or lines that differ.
+#[derive(Debug, PartialEq)]
+enum Hunk {
+    Same(Vec<String>),
+    Changed { theirs: Vec<String>, mine: Vec<String> },
+}
+/// Line-by-line differences between two versions (longest common subsequence). Very long
+/// notes are compared as one changed block rather than slowly.
+fn line_diff(theirs: &str, mine: &str) -> Vec<Hunk> {
+    let a: Vec<&str> = theirs.lines().collect();
+    let b: Vec<&str> = mine.lines().collect();
+    let mut out: Vec<Hunk> = Vec::new();
+    let push = |out: &mut Vec<Hunk>, same: Option<&str>, t: Option<&str>, m: Option<&str>| match (same, out.last_mut()) {
+        (Some(l), Some(Hunk::Same(v))) => v.push(l.to_owned()),
+        (Some(l), _) => out.push(Hunk::Same(vec![l.to_owned()])),
+        (None, Some(Hunk::Changed { theirs, mine })) => {
+            theirs.extend(t.map(str::to_owned));
+            mine.extend(m.map(str::to_owned));
+        }
+        (None, _) => out.push(Hunk::Changed { theirs: t.map(str::to_owned).into_iter().collect(), mine: m.map(str::to_owned).into_iter().collect() }),
+    };
+    if a.len() * b.len() > 4_000_000 {
+        out.push(Hunk::Changed { theirs: a.iter().map(|s| s.to_string()).collect(), mine: b.iter().map(|s| s.to_string()).collect() });
+        return out;
+    }
+    // lcs[i][j]: common lines of a[i..] and b[j..].
+    let mut lcs = vec![vec![0u32; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            push(&mut out, Some(a[i]), None, None);
+            i += 1;
+            j += 1;
+        } else if j < b.len() && (i == a.len() || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            push(&mut out, None, None, Some(b[j]));
+            j += 1;
+        } else {
+            push(&mut out, None, Some(a[i]), None);
+            i += 1;
+        }
+    }
+    out
+}
+/// Put a note back together from its hunks, taking each changed one from the side picked:
+/// 0 the server's, 1 mine, 2 both (server's first).
+fn merge_hunks(hunks: &[Hunk], picks: &[u8]) -> String {
+    let mut lines: Vec<&str> = Vec::new();
+    let mut k = 0;
+    for h in hunks {
+        match h {
+            Hunk::Same(v) => lines.extend(v.iter().map(String::as_str)),
+            Hunk::Changed { theirs, mine } => {
+                let p = picks.get(k).copied().unwrap_or(1);
+                k += 1;
+                if p != 1 {
+                    lines.extend(theirs.iter().map(String::as_str));
+                }
+                if p != 0 {
+                    lines.extend(mine.iter().map(String::as_str));
+                }
+            }
+        }
+    }
+    let mut s = lines.join("\n");
+    s.push('\n');
+    s
+}
 /// Marks the link picker's "Create note" row.
 const NEW_LINK: &str = "\u{1}new:";
 /// What Enter does on a list line: the text and cursor after continuing the list, or after
@@ -1005,6 +1077,19 @@ mod tests {
         assert_eq!(link_at("x [[A#b|c]] y\n[[Z]]", 4).as_deref(), Some("A#b"));
         assert_eq!(link_at("x [[A]] y", 9), None);
         assert_eq!(link_at("x\n[[Zé]]", 4).as_deref(), Some("Zé"));
+    }
+    #[test]
+    fn conflicts_diff_and_merge_by_block() {
+        let theirs = "# Inbox\n\n- Call the plumber (done)\n- Laptop edit\nend\n";
+        let mine = "# Inbox\n\n- Call the plumber\n- Desktop edit\nend\n";
+        let h = line_diff(theirs, mine);
+        assert_eq!(h.len(), 3);
+        assert_eq!(h[0], Hunk::Same(vec!["# Inbox".into(), "".into()]));
+        assert_eq!(h[1], Hunk::Changed { theirs: vec!["- Call the plumber (done)".into(), "- Laptop edit".into()], mine: vec!["- Call the plumber".into(), "- Desktop edit".into()] });
+        assert_eq!(merge_hunks(&h, &[0]), theirs);
+        assert_eq!(merge_hunks(&h, &[1]), mine);
+        assert_eq!(merge_hunks(&h, &[2]), "# Inbox\n\n- Call the plumber (done)\n- Laptop edit\n- Call the plumber\n- Desktop edit\nend\n");
+        assert_eq!(line_diff("a\nb\n", "a\nb\n"), vec![Hunk::Same(vec!["a".into(), "b".into()])]);
     }
     #[test]
     fn enter_continues_and_ends_lists() {
@@ -1538,6 +1623,8 @@ struct Notebook {
     trash: bool,
     trash_confirm: Option<String>,
     compare: Option<String>,
+    /// For each changed part in the conflict view: 0 other computer, 1 this one, 2 both.
+    merge_picks: Vec<u8>,
     // graph
     gpos: BTreeMap<String, Vec2>,
     gzoom: f32,
@@ -1643,6 +1730,7 @@ impl Notebook {
             trash: false,
             trash_confirm: None,
             compare: None,
+            merge_picks: Vec::new(),
             gpos: BTreeMap::new(),
             gzoom: 1.,
             gpan: Vec2::ZERO,
@@ -1828,7 +1916,8 @@ impl Notebook {
                         }
                     }
                     Err(e) => {
-                        self.log_line(format!("update check failed: {e:#}"));
+                        // Only worth a log line; it says nothing about the user's notes.
+                        self.log_line(format!("(updates) couldn't check for a new version: {e}"));
                         if self.update_manual {
                             self.fail(format!("Couldn't check for updates: {e}"));
                         }
@@ -3159,6 +3248,8 @@ impl eframe::App for Notebook {
                             }
                         }
                         let (txt, col, tip) = match &self.sync_state {
+                            // A conflict needs a decision, so it replaces the reassuring green.
+                            _ if nconf > 0 => (format!("⚠ {}: review", plural(nconf, "conflict")), p.amber, "Both sides edited the same note. Click to compare and choose.".to_owned()),
                             SyncState::Off => ("Sync off".to_owned(), p.muted, "Click to set up sync".to_owned()),
                             SyncState::Syncing => ("⟳ Syncing…".to_owned(), p.muted, "Syncing with the server".to_owned()),
                             SyncState::Idle => {
@@ -3172,10 +3263,11 @@ impl eframe::App for Notebook {
                         };
                         let r = ui.add(egui::Button::new(egui::RichText::new(txt).size(12.5).color(col)).frame(false)).on_hover_text(tip);
                         if r.clicked() {
-                            self.settings = Some(Section::Sync);
-                        }
-                        if nconf > 0 && ui.add(egui::Button::new(egui::RichText::new(format!("{} ·", plural(nconf, "conflict"))).size(12.5).color(p.amber)).frame(false)).on_hover_text("Review conflicting edits").clicked() {
-                            self.settings = Some(Section::Sync);
+                            // One conflict opens straight into the comparison.
+                            match self.conflicts().as_slice() {
+                                [one] => self.compare = Some(one.clone()),
+                                _ => self.settings = Some(Section::Sync),
+                            }
                         }
                         if self.sync_state == SyncState::Idle && self.last_sync.is_some() {
                             ctx.request_repaint_after(Duration::from_secs(10));
@@ -4158,6 +4250,14 @@ impl Notebook {
         }
     }
 
+    /// Show every problem with the sync form at once. True when there are none.
+    fn show_problems(&mut self, problems: &[String]) -> bool {
+        if problems.is_empty() {
+            return true;
+        }
+        self.test_msg = Some((false, problems.join("\n")));
+        false
+    }
     fn sync_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, result: &mut Result<()>) {
         let p = pal();
         let current = sync::current(&self.vault);
@@ -4255,7 +4355,9 @@ impl Notebook {
         ui.add_space(6.);
         ui.horizontal(|ui| {
             let testing = self.test_rx.is_some();
-            if ui.add_enabled(!testing, egui::Button::new(if testing { "Testing…" } else { "Test" })).clicked() {
+            let problems = form_problems(&self.server, &self.secret);
+            if ui.add_enabled(!testing, egui::Button::new(if testing { "Testing…" } else { "Test" })).clicked() && self.show_problems(&problems) {
+                self.server = sync::normalize_server(&self.server);
                 let (tx, rx) = mpsc::channel();
                 let (s, t) = (self.server.trim().to_owned(), self.secret.trim().to_owned());
                 let v = self.server_vault.trim().to_owned();
@@ -4268,7 +4370,8 @@ impl Notebook {
                     c.request_repaint();
                 });
             }
-            if primary(ui, "Connect").clicked() {
+            if primary(ui, "Connect").clicked() && self.show_problems(&problems) {
+                self.server = sync::normalize_server(&self.server);
                 let vault = Some(self.server_vault.trim().to_owned()).filter(|n| !n.is_empty());
                 let c = sync::Connection { server: self.server.trim().to_owned(), token: self.secret.trim().to_owned(), vault };
                 let created = match &c.vault {
@@ -4300,7 +4403,7 @@ impl Notebook {
                 self.test_msg = Some(match r {
                     Ok((m, list)) => {
                         self.server_vaults = list;
-                        (true, format!("{m} Press Connect to start syncing."))
+                        (true, format!("{m} Nothing is synced yet: press Connect to start."))
                     }
                     Err(e) => (false, friendly(&e)),
                 });
@@ -4480,35 +4583,90 @@ impl Notebook {
         };
         let theirs = self.notes.get(&orig).cloned().unwrap_or_default();
         let mine = self.notes.get(&copy).cloned().unwrap_or_default();
-        let mut choice: Option<bool> = None;
+        // Some(text): replace the note with it and trash the copy. The copy is the user's
+        // own edit; the note under the original name is what the server had.
+        let mut choice: Option<String> = None;
+        let hunks = line_diff(&theirs, &mine);
+        let nchanged = hunks.iter().filter(|h| matches!(h, Hunk::Changed { .. })).count();
+        if self.merge_picks.len() != nchanged {
+            self.merge_picks = vec![1; nchanged];
+        }
+        let p = pal();
         let (_, close) = dialog(ctx, "compare", &format!("Conflict: {}", stem(&orig)), 900., false, |ui| {
-            ui.label(muted("The server's version kept the note's name. Your edit was saved as a copy."));
-            ui.columns(2, |cols| {
-                for (ui, (title, text)) in cols.iter_mut().zip([("Server version", &theirs), ("Your version (copy)", &mine)]) {
-                    ui.label(egui::RichText::new(title).strong());
-                    egui::ScrollArea::vertical().id_salt(title).max_height(320.).show(ui, |ui| {
-                        let mut t = text.as_str();
-                        ui.add(egui::TextEdit::multiline(&mut t).desired_width(f32::INFINITY));
+            ui.label(muted(format!(
+                "This note was changed here and on another computer. {} differ{}. Pick a side for each, or keep both.",
+                plural(nchanged, "part"),
+                if nchanged == 1 { "s" } else { "" }
+            )));
+            ui.add_space(6.);
+            let colw = (ui.available_width() - 12.) / 2.;
+            egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 300.).max(160.)).show(ui, |ui| {
+                let mut k = 0;
+                let line = |ui: &mut egui::Ui, t: &str, fill: Color32, w: f32| {
+                    egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(6, 1)).show(ui, |ui| {
+                        ui.set_width(w - 12.);
+                        ui.add(egui::Label::new(egui::RichText::new(if t.is_empty() { " " } else { t }).monospace().size(12.5).color(p.text)).wrap());
                     });
+                };
+                for h in &hunks {
+                    match h {
+                        Hunk::Same(v) => {
+                            let show: Vec<&String> = if v.len() > 6 { v.iter().take(2).chain(v.iter().skip(v.len() - 2)).collect() } else { v.iter().collect() };
+                            for (i, l) in show.iter().enumerate() {
+                                if v.len() > 6 && i == 2 {
+                                    ui.label(muted(format!("   … {} unchanged lines", v.len() - 4)).small());
+                                }
+                                ui.label(egui::RichText::new(if l.is_empty() { " " } else { l.as_str() }).monospace().size(12.5).color(p.muted));
+                            }
+                        }
+                        Hunk::Changed { theirs: t, mine: m } => {
+                            let pick = self.merge_picks[k];
+                            ui.add_space(4.);
+                            ui.horizontal_top(|ui| {
+                                for (side, lines, fill, on) in [("Other computer", t, Color32::from_rgba_unmultiplied(220, 80, 80, 26), pick != 1), ("This computer", m, Color32::from_rgba_unmultiplied(46, 204, 113, 26), pick != 0)] {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(colw);
+                                        ui.label(egui::RichText::new(side).small().color(if on { p.text } else { p.muted }));
+                                        if lines.is_empty() {
+                                            ui.label(muted("(nothing here)").small());
+                                        }
+                                        for l in lines.iter() {
+                                            line(ui, l, if on { fill } else { Color32::TRANSPARENT }, colw);
+                                        }
+                                    });
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(muted("Use").small());
+                                segmented(ui, &mut self.merge_picks[k], &[(0, "Other computer"), (1, "This computer"), (2, "Both")]);
+                            });
+                            ui.add_space(6.);
+                            k += 1;
+                        }
+                    }
                 }
             });
+            ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Keep server version").clicked() {
-                    choice = Some(false);
+                if primary(ui, "Save merged note").on_hover_text("Write the note with the parts you picked").clicked() {
+                    choice = Some(merge_hunks(&hunks, &self.merge_picks));
                 }
-                if primary(ui, "Keep my version").clicked() {
-                    choice = Some(true);
+                if ui.button("Use other computer's version").clicked() {
+                    choice = Some(theirs.clone());
                 }
-                if ui.button("Keep both").on_hover_text("Leave both notes as they are").clicked() {
+                if ui.button("Use this computer's version").clicked() {
+                    choice = Some(mine.clone());
+                }
+                if ui.button("Decide later").on_hover_text("Leave both notes as they are").clicked() {
                     self.compare = None;
                 }
             });
         });
-        if let Some(keep_mine) = choice {
+        if let Some(text) = choice {
             let r = (|| -> Result<()> {
                 self.save()?;
-                if keep_mine {
-                    atomic(&target(&self.vault.root, &orig)?, mine.as_bytes())?;
+                if text != theirs {
+                    atomic(&target(&self.vault.root, &orig)?, text.as_bytes())?;
                 }
                 let dir = self.vault.root.join(".trash");
                 fs::create_dir_all(&dir)?;
@@ -4528,6 +4686,9 @@ impl Notebook {
             self.compare = None;
         } else if close {
             self.compare = None;
+        }
+        if self.compare.is_none() {
+            self.merge_picks.clear();
         }
     }
 
@@ -4790,7 +4951,7 @@ impl Notebook {
             c.vault = None;
             Ok(c)
         } else {
-            Ok(sync::Connection { server: st.server.trim().to_owned(), token: st.token.trim().to_owned(), vault: None })
+            Ok(sync::Connection { server: sync::normalize_server(&st.server), token: st.token.trim().to_owned(), vault: None })
         }
     }
     fn list_remote(&self, st: &mut VaultSetup) {
@@ -5326,6 +5487,23 @@ impl Notebook {
     }
 }
 
+/// What is wrong with a server address and token, all at once, in plain words.
+fn form_problems(server: &str, token: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let s = sync::normalize_server(server);
+    if s.is_empty() {
+        out.push("Enter the server's address, such as https://notes.example.org or 127.0.0.1:7878.".to_owned());
+    } else if s.starts_with("http://") && !(s.contains("://localhost") || s.contains("://127.") || s.contains("://[::1]")) {
+        out.push("Other computers must be reached over https://. Only a server on this computer can use http://.".to_owned());
+    }
+    let n = token.trim().chars().count();
+    if n == 0 {
+        out.push("Enter the server token (the EMERALD_TOKEN the server was started with).".to_owned());
+    } else if n < 32 {
+        out.push(format!("The token is {n} characters; it needs at least 32."));
+    }
+    out
+}
 /// Plain-language versions of common connection errors.
 fn friendly(e: &anyhow::Error) -> String {
     let m = format!("{e:#}");

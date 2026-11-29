@@ -22,8 +22,19 @@ fn config_for(root: &Path) -> Result<PathBuf> {
             digest(root.to_string_lossy().as_bytes())
         )))
 }
+/// An address as people type it, made into a URL: `127.0.0.1:7878` becomes
+/// `http://127.0.0.1:7878`, `notes.example.org` becomes `https://notes.example.org`.
+pub fn normalize_server(server: &str) -> String {
+    let s = server.trim().trim_end_matches('/');
+    if s.is_empty() || s.contains("://") {
+        return s.to_owned();
+    }
+    let host = s.split([':', '/']).next().unwrap_or(s);
+    let local = host == "localhost" || host.starts_with("127.") || s.starts_with("[::1]");
+    format!("{}://{s}", if local { "http" } else { "https" })
+}
 fn server_url(server: &str) -> Result<reqwest::Url> {
-    let mut url = reqwest::Url::parse(server)?;
+    let mut url = reqwest::Url::parse(&normalize_server(server))?;
     ensure!(
         url.scheme() == "https"
             || (url.scheme() == "http"
@@ -126,6 +137,8 @@ pub struct Summary {
     pub sent: usize,
     pub received: usize,
     pub conflicts: usize,
+    /// Which files went each way, for the log: `(name, sent)`.
+    pub moved: Vec<(String, bool)>,
     /// Local files the pass left alone, and why.
     pub skipped: Vec<String>,
 }
@@ -137,6 +150,13 @@ impl std::fmt::Display for Summary {
         write!(f, "Sent {}, received {}", self.sent, self.received)?;
         if self.conflicts > 0 {
             write!(f, ", {} conflict{} saved as copies", self.conflicts, if self.conflicts == 1 { "" } else { "s" })?;
+        }
+        let names: Vec<String> = self.moved.iter().take(4).map(|(n, up)| format!("{} {n}", if *up { "↑" } else { "↓" })).collect();
+        if !names.is_empty() {
+            write!(f, ": {}", names.join(", "))?;
+            if self.moved.len() > 4 {
+                write!(f, " and {} more", self.moved.len() - 4)?;
+            }
         }
         if !self.skipped.is_empty() {
             write!(f, ", {} file{} skipped", self.skipped.len(), if self.skipped.len() == 1 { "" } else { "s" })?;
@@ -243,8 +263,10 @@ fn run_with(v: Vault, c: Connection) -> Result<Summary> {
                     .error_for_status()?;
                 end = l.cloned();
                 sum.sent += 1;
+                sum.moved.push((n.clone(), true));
             } else {
                 sum.received += 1;
+                sum.moved.push((n.clone(), false));
                 let incoming = if let Some(hash) = r {
                     let data = http
                         .get(file)
@@ -325,14 +347,22 @@ pub fn test(server: &str, token: &str, vault: Option<&str>) -> Result<String> {
     );
     let n: Index = r.error_for_status()?.json()?;
     Ok(match vault {
-        Some(name) => format!("Connected. The server vault \"{name}\" holds {} files.", n.len()),
-        None => format!("Connected. The server holds {} files.", n.len()),
+        Some(name) => format!("The server answered and accepted the token. Its vault \"{name}\" holds {} file{}.", n.len(), if n.len() == 1 { "" } else { "s" }),
+        None => format!("The server answered and accepted the token. It holds {} file{}.", n.len(), if n.len() == 1 { "" } else { "s" }),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_addresses_get_a_scheme() {
+        assert_eq!(normalize_server("127.0.0.1:7878"), "http://127.0.0.1:7878");
+        assert_eq!(normalize_server(" localhost:7878/ "), "http://localhost:7878");
+        assert_eq!(normalize_server("notes.example.org"), "https://notes.example.org");
+        assert_eq!(normalize_server("https://notes.example.org/"), "https://notes.example.org");
+        assert_eq!(normalize_server("http://10.0.0.5:7878"), "http://10.0.0.5:7878");
+    }
     use std::time::Instant;
     fn serve(dir: &Path, token: &str) -> String {
         let app = crate::api().with_state(Vault::new(dir.to_owned(), token.to_owned()).unwrap());
@@ -375,7 +405,7 @@ mod tests {
         fs::write(main.path().join("Main.md"), "main").unwrap();
         assert_eq!(sync_with(main.path(), &url, &token, None).sent, 1);
         assert!(!main.path().join("Vaults").exists());
-        assert_eq!(test(&url, &token, None).unwrap(), "Connected. The server holds 1 files.");
+        assert_eq!(test(&url, &token, None).unwrap(), "The server answered and accepted the token. It holds 1 file.");
         let blocked = Client::new()
             .put(format!("{url}/file"))
             .query(&[("name", "Vaults/Work Notes/x.md"), ("base", "")])
