@@ -46,6 +46,12 @@ fn startup_vault() -> PathBuf {
     let prefs: Prefs = load_json(prefs_file());
     prefs.recent.into_iter().find(|p| p.is_dir()).unwrap_or_else(default_vault)
 }
+/// Wayland compositors (Hyprland, Sway, ...) stop sending frame callbacks to a window
+/// on a hidden workspace. With vsync, the next buffer swap then blocks the UI thread
+/// until the window is shown again; meanwhile Wayland events pile up and the
+/// compositor may drop the connection, which crashes the app. Emerald only repaints
+/// on input and timers, and compositors don't tear, so Linux runs without vsync.
+const VSYNC: bool = !cfg!(target_os = "linux");
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
     let verbose = args.verbose;
@@ -71,6 +77,7 @@ fn main() -> eframe::Result<()> {
     };
     let options = eframe::NativeOptions {
         viewport,
+        vsync: VSYNC,
         // OpenGL flickers on some Windows drivers; DirectX via wgpu does not.
         #[cfg(windows)]
         renderer: eframe::Renderer::Wgpu,
@@ -1703,7 +1710,12 @@ impl Notebook {
         }
         // Repaint only while the layout is still settling or being dragged.
         if moving > 0.05 || dragging.is_some() {
-            ui.ctx().request_repaint();
+            if VSYNC {
+                ui.ctx().request_repaint();
+            } else {
+                // Without vsync, keep the per-frame simulation near 60 steps a second.
+                ui.ctx().request_repaint_after(Duration::from_millis(16));
+            }
         }
         let (z, pan) = (self.gzoom, self.gpan);
         let near: Vec<&String> = match &hit {
