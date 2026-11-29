@@ -122,6 +122,8 @@ struct Pal {
     /// Background and text of code in the editor.
     code_bg: Color32,
     code: Color32,
+    /// Text on an accent-filled button, readable at small sizes (4.5:1 or better).
+    on_accent: Color32,
 }
 const DARK: Pal = Pal {
     bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
@@ -138,6 +140,7 @@ const DARK: Pal = Pal {
     amber: Color32::from_rgb(0xf0, 0xa7, 0x3a),
     code_bg: Color32::from_rgb(0x2a, 0x2a, 0x2a),
     code: Color32::from_rgb(0xe6, 0xc0, 0x8a),
+    on_accent: Color32::from_rgb(0x0b, 0x24, 0x16),
 };
 const LIGHT: Pal = Pal {
     bg: Color32::from_rgb(0xff, 0xff, 0xff),
@@ -148,12 +151,13 @@ const LIGHT: Pal = Pal {
     muted: Color32::from_rgb(0x6b, 0x71, 0x6d),
     hover: Color32::from_rgb(0xe9, 0xec, 0xea),
     sel: Color32::from_rgb(0xdd, 0xe3, 0xdf),
-    accent: Color32::from_rgb(0x1f, 0x9a, 0x6c),
-    link: Color32::from_rgb(0x15, 0x8a, 0x5e),
+    accent: Color32::from_rgb(0x17, 0x84, 0x5c),
+    link: Color32::from_rgb(0x13, 0x7a, 0x53),
     red: Color32::from_rgb(0xc9, 0x3a, 0x31),
     amber: Color32::from_rgb(0xb8, 0x6e, 0x00),
     code_bg: Color32::from_rgb(0xf1, 0xf3, 0xf2),
     code: Color32::from_rgb(0xa8, 0x4a, 0x1e),
+    on_accent: Color32::WHITE,
 };
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
 fn pal() -> &'static Pal {
@@ -229,7 +233,8 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
     w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
     w.active.weak_bg_fill = p.sel;
     w.active.bg_fill = p.sel;
-    w.active.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
+    // egui draws keyboard focus with the "active" look, so this is also the focus ring.
+    w.active.bg_stroke = egui::Stroke::new(1.5_f32, p.accent);
     // Text colour via the widget strokes rather than override_text_color, which would
     // also repaint hyperlinks in plain text colour.
     for x in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
@@ -255,6 +260,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "set" => ico!("set"),
         "new" => ico!("new"),
         "folder" => ico!("folder"),
+        "dir" => ico!("dir"),
         "sort" => ico!("sort"),
         "collapse" => ico!("collapse"),
         "close" => ico!("close"),
@@ -328,7 +334,7 @@ fn tags(text: &str) -> Vec<String> {
 }
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = pal();
-    ui.add(egui::Button::new(egui::RichText::new(text).color(Color32::WHITE).strong()).fill(p.accent))
+    ui.add(egui::Button::new(egui::RichText::new(text).color(p.on_accent).strong()).fill(p.accent))
 }
 /// A dialog that dims the window behind it. Esc, its × button and, when `outside` is set,
 /// a click beside it close it: the second value says it should close. Wider dialogs shrink
@@ -366,7 +372,7 @@ fn vault_row(ui: &mut egui::Ui, path: &Path, current: bool) -> egui::Response {
         ui.painter().rect_filled(rect, 6., if current { p.sel } else { p.hover });
     }
     let icon = Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(16.));
-    egui::Image::new(svg("folder")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
+    egui::Image::new(svg("dir")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
     ui.painter().text(Pos2::new(rect.left() + 34., rect.top() + 11.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14., egui::FontFamily::Name("bold".into())), p.text);
     // One line: drop leading characters until the end of the path (the part that differs) fits.
     let mut shown = home_relative(path);
@@ -411,7 +417,7 @@ fn vault_card(ui: &mut egui::Ui, v: &VaultInfo, current: bool) -> egui::Response
     let fill = if current { p.sel } else if r.hovered() { p.hover } else { p.side };
     ui.painter().rect(rect, 8., fill, egui::Stroke::new(1.0_f32, if current { p.accent } else { p.line }), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(Pos2::new(rect.left() + 20., rect.center().y), Vec2::splat(18.));
-    egui::Image::new(svg("folder")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
+    egui::Image::new(svg("dir")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
     ui.painter().text(Pos2::new(rect.left() + 40., rect.top() + 17.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14.5, egui::FontFamily::Name("bold".into())), p.text);
     let status = format!("{} · {}{}", plural(v.notes, "note"), v.sync.as_deref().unwrap_or("not synced"), if current { " · open now" } else { "" });
     ui.painter().text(Pos2::new(rect.left() + 40., rect.top() + 36.), egui::Align2::LEFT_CENTER, status, egui::FontId::proportional(12.), if v.sync.is_some() { p.accent } else { p.muted });
@@ -1687,6 +1693,20 @@ impl Tree {
         let dirs = self.dirs.values().filter_map(|d| d.newest(sort, times));
         files.chain(dirs).max()
     }
+    /// Notes in the order the tree shows them, skipping collapsed folders.
+    fn order(&self, path: &str, sort: SortMode, times: &BTreeMap<String, Times>, closed: &std::collections::BTreeSet<String>, out: &mut Vec<String>) {
+        let mut dirs: Vec<_> = self.dirs.iter().map(|d| (d, d.1.newest(sort, times))).collect();
+        let mut files: Vec<_> = self.files.iter().map(|f| (f, times.get(&f.0).and_then(|t| sort.time(t)).or(Some(SystemTime::now())))).collect();
+        sort.arrange(&mut dirs);
+        sort.arrange(&mut files);
+        for ((d, t), _) in dirs {
+            let full = format!("{path}{d}/");
+            if !closed.contains(&full) {
+                t.order(&full, sort, times, closed, out);
+            }
+        }
+        out.extend(files.into_iter().map(|((full, _), _)| full.clone()));
+    }
     #[allow(clippy::too_many_arguments)]
     fn show(&self, ui: &mut egui::Ui, path: &str, cur: &str, act: &mut Option<Act>, sort: SortMode, times: &BTreeMap<String, Times>, closed: &mut std::collections::BTreeSet<String>) {
         let mut dirs: Vec<_> = self.dirs.iter().map(|d| (d, d.1.newest(sort, times))).collect();
@@ -1697,18 +1717,26 @@ impl Tree {
             let full = format!("{path}{d}/");
             // The open state lives in the session, so it survives a restart.
             let open = !closed.contains(&full);
-            let r = egui::CollapsingHeader::new(d)
-                .id_salt(&full)
-                .open(Some(open))
-                .show(ui, |ui| t.show(ui, &full, cur, act, sort, times, closed));
-            if r.header_response.clicked() {
+            // A folder row: arrow, folder icon and name, so folders and notes look different.
+            let id = ui.make_persistent_id(("dir", &full));
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
+            state.set_open(open);
+            let p = pal();
+            let (toggle, header, _) = state
+                .show_header(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    ui.add(egui::Image::new(svg("dir")).tint(p.muted).fit_to_exact_size(Vec2::splat(14.)));
+                    ui.add(egui::Label::new(egui::RichText::new(d).color(p.text)).selectable(false).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+                })
+                .body(|ui| t.show(ui, &full, cur, act, sort, times, closed));
+            if toggle.clicked() || header.inner.clicked() {
                 if open {
                     closed.insert(full.clone());
                 } else {
                     closed.remove(&full);
                 }
             }
-            r.header_response.context_menu(|ui| {
+            header.inner.context_menu(|ui| {
                 if ui.button("New note here").clicked() {
                     *act = Some(Act::NewIn(full.clone()));
                     ui.close_menu();
@@ -2262,7 +2290,7 @@ impl Notebook {
             }
             ui.add_space(4.);
             ui.horizontal(|ui| {
-                if rel.installable() && ui.add_enabled(!downloading, egui::Button::new(egui::RichText::new("Update now").color(Color32::WHITE)).fill(p.accent)).clicked() {
+                if rel.installable() && ui.add_enabled(!downloading, egui::Button::new(egui::RichText::new("Update now").color(p.on_accent)).fill(p.accent)).clicked() {
                     match self.save() {
                         Err(e) => self.update_msg = Some((true, e.to_string())),
                         Ok(()) => {
@@ -3215,6 +3243,27 @@ impl eframe::App for Notebook {
         let k_link = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L));
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Backslash)) {
             self.sidebar = !self.sidebar;
+        }
+        // Alt+Up / Alt+Down: the previous or next note in the file tree.
+        let (prev, next) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown)));
+        if prev || next {
+            let mut tree = Tree::default();
+            for n in self.notes.keys() {
+                tree.add(n, n);
+            }
+            let mut order = Vec::new();
+            tree.order("", self.sort, &self.times, &self.closed, &mut order);
+            if !order.is_empty() {
+                let at = order.iter().position(|n| *n == self.doc.name);
+                let to = match (at, next) {
+                    (Some(i), true) => (i + 1).min(order.len() - 1),
+                    (Some(i), false) => i.saturating_sub(1),
+                    (None, _) => 0,
+                };
+                if order[to] != self.doc.name {
+                    act = Some(Act::Open(order[to].clone()));
+                }
+            }
         }
         if k_link && !self.doc.name.is_empty() && self.view == View::Edit {
             let sel = self.last_sel.unwrap_or((0, 0));
@@ -4703,6 +4752,7 @@ impl Notebook {
                                     ("Ctrl+G", "Graph view"),
                                     ("Ctrl+W", "Close tab"),
                                     ("Ctrl+\\", "Show or hide the sidebar"),
+                                    ("Alt+↑, Alt+↓", "Previous or next note in the file tree"),
                                     ("Ctrl+S", "Save and sync now"),
                                     ("Ctrl+Shift+L", "Copy a link to the line or selection"),
                                     ("[[", "Link a note, or part of one with [[Note#Heading]]"),
@@ -5016,7 +5066,7 @@ impl Notebook {
                     ui.add(egui::TextEdit::singleline(&mut self.pair_code).hint_text(muted("K7QM-9XAT")).font(egui::TextStyle::Monospace).desired_width(140.));
                     let busy = self.pair_rx.is_some();
                     let ready = !self.server.trim().is_empty() && emerald::normalize_pair_code(&self.pair_code).len() == 8;
-                    if ui.add_enabled(ready && !busy, egui::Button::new(egui::RichText::new(if busy { "Pairing…" } else { "Pair" }).color(Color32::WHITE).strong()).fill(p.accent)).clicked() {
+                    if ui.add_enabled(ready && !busy, egui::Button::new(egui::RichText::new(if busy { "Pairing…" } else { "Pair" }).color(p.on_accent).strong()).fill(p.accent)).clicked() {
                         self.server = sync::normalize_server(&self.server);
                         let (tx, rx) = mpsc::channel();
                         let (srv, code, c) = (self.server.clone(), self.pair_code.clone(), ctx.clone());
@@ -6024,7 +6074,7 @@ impl Notebook {
                 let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.), egui::Sense::click());
                 let fill = if main { p.accent } else if r.hovered() { p.hover } else { p.side };
                 ui.painter().rect(rect, 8., fill, egui::Stroke::new(1.0_f32, if main { p.accent } else { p.line }), egui::StrokeKind::Inside);
-                let (tc, sc) = if main { (Color32::WHITE, Color32::from_white_alpha(210)) } else { (p.text, p.muted) };
+                let (tc, sc) = if main { (p.on_accent, p.on_accent.gamma_multiply(0.85)) } else { (p.text, p.muted) };
                 ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 17.), egui::Align2::LEFT_CENTER, title, egui::FontId::new(14.5, egui::FontFamily::Name("bold".into())), tc);
                 ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 36.), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.), sc);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
