@@ -634,9 +634,28 @@ fn split_target(raw: &str) -> (Option<String>, Option<String>) {
     };
     ((!note.is_empty()).then(|| note_name(note)), anchor)
 }
-/// The notes a text links to, one entry per link, ignoring links into the same note.
+/// The notes a text links to, one entry per link, ignoring links into the same note and
+/// links to attachments such as `![[chart.png]]`.
 fn links(text: &str) -> impl Iterator<Item = String> + '_ {
-    raw_links(text).filter_map(|r| split_target(r).0)
+    raw_links(text).filter(|r| attachment(r).is_none()).filter_map(|r| split_target(r).0)
+}
+/// The file a link like `[[chart.png]]` or `[[Files/report.pdf]]` names, when it names a
+/// file other than a note: an extension of up to five letters that isn't `.md` or a number.
+fn attachment(raw: &str) -> Option<&str> {
+    let t = raw.split(['#', '|']).next()?.trim();
+    let (_, ext) = t.rsplit_once('.')?;
+    ((1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && !ext.chars().all(|c| c.is_ascii_digit()) && !ext.eq_ignore_ascii_case("md")).then_some(t)
+}
+/// Open a file with the program the system uses for it.
+fn open_file(path: &Path) {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener).arg(path).spawn();
 }
 /// A stretch of two versions of a note: lines both share, or lines that differ.
 #[derive(Debug, PartialEq)]
@@ -1234,6 +1253,15 @@ mod tests {
         assert_eq!(link_context("nothing", "Daily/d.md", "Projects/Roadmap.md", &idx), None);
     }
     #[test]
+    fn attachment_links_are_files() {
+        assert_eq!(attachment("chart.png"), Some("chart.png"));
+        assert_eq!(attachment("Files/report.pdf|the report"), Some("Files/report.pdf"));
+        assert_eq!(attachment("Plan v1.2"), None);
+        assert_eq!(attachment("Plan.md"), None);
+        assert_eq!(attachment("Plan"), None);
+        assert_eq!(unique_links("![[chart.png]] [[Plan]]"), vec!["Plan.md"]);
+    }
+    #[test]
     fn tags_are_found_but_not_headings() {
         assert_eq!(tags("# Title\nWork on #Idea and #work/2026 today.\nemail me@x#no\n```\n#code\n```\n#idea again #123"), vec!["#idea", "#work/2026"]);
     }
@@ -1317,6 +1345,20 @@ mod tests {
             assert_eq!(scan_folder(d.path()).unwrap().problems.len(), 2);
         }
         assert!(scan_folder(&d.path().join("missing")).is_err());
+    }
+    #[test]
+    fn import_checks_every_link() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join(".obsidian")).unwrap();
+        fs::create_dir_all(d.path().join("Projects")).unwrap();
+        fs::write(d.path().join("Projects/Plan.md"), "See [[Goals]] and ![[chart.png]] and [[Gone]] and [[Plan v1.2]]").unwrap();
+        fs::write(d.path().join("Projects/Goals.md"), "Back to [[Plan#Top]], [[missing.pdf]]").unwrap();
+        fs::write(d.path().join("Projects/chart.png"), [1u8]).unwrap();
+        fs::write(d.path().join("Plan v1.2.md"), "x").unwrap();
+        let s = scan_folder(d.path()).unwrap();
+        assert!(s.obsidian);
+        assert_eq!(s.links, 6);
+        assert_eq!(s.broken, vec![("Projects/Goals.md".to_owned(), "missing.pdf".to_owned()), ("Projects/Plan.md".to_owned(), "Gone".to_owned())]);
     }
     #[test]
     fn fuzzy_hits_mark_matched_chars() {
@@ -1524,6 +1566,11 @@ struct Scan {
     notes: usize,
     bytes: u64,
     problems: Vec<String>,
+    /// The folder is an Obsidian vault (it has a `.obsidian` folder).
+    obsidian: bool,
+    /// How many `[[links]]` the notes hold, and the ones that lead nowhere: (note, link).
+    links: usize,
+    broken: Vec<(String, String)>,
 }
 /// The "New vault", "Import folder" and "Open from server" window.
 struct VaultSetup {
@@ -1601,6 +1648,8 @@ enum Act {
     NewIn(String),
     RenameFolder(String),
     Reveal(String),
+    /// Open an attachment (image, PDF…) in the system's own app.
+    OpenFile(String),
 }
 
 #[derive(Default)]
@@ -2460,6 +2509,9 @@ impl Notebook {
     /// side, or with `full` (Shift held) open it. Notes that don't exist yet open, so they
     /// can be written, and links within the open note jump there.
     fn link_act(&self, from: &str, raw: &str, full: bool) -> Act {
+        if let Some(file) = attachment(raw) {
+            return Act::OpenFile(self.find_file(from, file));
+        }
         let (note, anchor) = split_target(raw);
         let note = note.map_or_else(|| from.to_owned(), |n| self.resolve(from, &n));
         let exists = self.notes.contains_key(&note) || note == self.doc.name;
@@ -2570,6 +2622,12 @@ impl Notebook {
             ui.add_space(12.);
             ui.label(egui::RichText::new(format!("Links to ({})", outgoing.len())).strong().color(p.muted));
             for raw in outgoing {
+                if let Some(file) = attachment(&raw) {
+                    if ui.link(egui::RichText::new(format!("📎 {}", leaf_file(file)))).on_hover_text("Open the file").clicked() {
+                        *act = Some(self.link_act(&me, &raw, shift));
+                    }
+                    continue;
+                }
                 let (note, anchor) = split_target(&raw);
                 let n = note.map_or_else(|| me.clone(), |n| self.resolve(&me, &n));
                 let exists = self.notes.contains_key(&n) || n == me;
@@ -2675,6 +2733,18 @@ impl Notebook {
             Some(a) => format!("{note}#{a}"),
             None => note,
         }
+    }
+    /// The attachment a link names: next to the note, as written, or anywhere by file name.
+    fn find_file(&self, from: &str, file: &str) -> String {
+        let near = format!("{}{file}", folder_of(from));
+        if self.files.contains_key(&near) {
+            return near;
+        }
+        if self.files.contains_key(file) {
+            return file.to_owned();
+        }
+        let low = leaf_file(file).to_lowercase();
+        self.files.keys().find(|k| leaf_file(k).to_lowercase() == low).cloned().unwrap_or_else(|| file.to_owned())
     }
     /// The note a link target (`Name.md`) written in `from` means. See [`Links`].
     fn resolve(&self, from: &str, target: &str) -> String {
@@ -3878,6 +3948,12 @@ impl eframe::App for Notebook {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(muted("Links:"));
                             for raw in outgoing {
+                                if let Some(file) = attachment(&raw) {
+                                    if ui.link(format!("📎 {}", leaf_file(file))).on_hover_text("Open the file").clicked() {
+                                        act = Some(self.link_act(&self.doc.name, &raw, shift));
+                                    }
+                                    continue;
+                                }
                                 let (note, anchor) = split_target(&raw);
                                 let n = note.map_or_else(|| self.doc.name.clone(), |n| self.resolve(&self.doc.name, &n));
                                 let exists = self.notes.contains_key(&n) || n == self.doc.name;
@@ -3961,6 +4037,13 @@ impl eframe::App for Notebook {
                     Ok(())
                 }
                 Act::Reveal(n) => target(&self.vault.root, n.trim_end_matches('/')).map(|p| reveal(&p)),
+                Act::OpenFile(n) => match target(&self.vault.root, &n) {
+                    Ok(p) if p.is_file() => {
+                        open_file(&p);
+                        Ok(())
+                    }
+                    _ => Err(anyhow::anyhow!("\"{n}\" isn't in this vault")),
+                },
             };
             if let Err(e) = r {
                 result = Err(e);
@@ -5518,7 +5601,9 @@ fn human_size(b: u64) -> String {
 /// Check that every file in a folder can be opened and synced, before importing it.
 fn scan_folder(root: &Path) -> Result<Scan> {
     ensure!(root.is_dir(), "Choose a folder that exists on this computer");
-    let mut s = Scan { files: 0, notes: 0, bytes: 0, problems: Vec::new() };
+    let mut s = Scan { files: 0, notes: 0, bytes: 0, problems: Vec::new(), obsidian: root.join(".obsidian").is_dir(), links: 0, broken: Vec::new() };
+    let mut texts: BTreeMap<String, String> = BTreeMap::new();
+    let mut others: std::collections::BTreeSet<String> = Default::default();
     let entries = walkdir::WalkDir::new(root)
         .min_depth(1)
         .into_iter()
@@ -5553,14 +5638,39 @@ fn scan_folder(root: &Path) -> Result<Scan> {
             continue;
         }
         if n.ends_with(".md") {
-            if fs::read_to_string(e.path()).is_err() {
-                s.problems.push(format!("{n}: not UTF-8 text"));
-                continue;
+            match fs::read_to_string(e.path()) {
+                Ok(t) => {
+                    texts.insert(n.clone(), t);
+                }
+                Err(_) => {
+                    s.problems.push(format!("{n}: not UTF-8 text"));
+                    continue;
+                }
             }
             s.notes += 1;
+        } else {
+            others.insert(leaf_file(&n).to_lowercase());
         }
         s.files += 1;
         s.bytes += len;
+    }
+    // Check every link the way Emerald will follow it, so nothing breaks unnoticed.
+    let idx = Links::new(texts.keys());
+    for (n, t) in &texts {
+        for raw in raw_links(t) {
+            let (Some(target), _) = split_target(raw) else { continue };
+            s.links += 1;
+            // `![[diagram.png]]` and `[[report.pdf]]` point at attachments, not notes.
+            if let Some(file) = attachment(raw) {
+                if !others.contains(&leaf_file(file).to_lowercase()) {
+                    s.broken.push((n.clone(), raw.to_owned()));
+                }
+                continue;
+            }
+            if !idx.exists(&idx.resolve(n, &target)) {
+                s.broken.push((n.clone(), raw.to_owned()));
+            }
+        }
     }
     Ok(s)
 }
@@ -6023,6 +6133,19 @@ impl Notebook {
                         }
                         if let Some((_, scan)) = st.scan.as_ref().filter(|(f, _)| f == st.folder.trim()) {
                             ui.label(muted(format!("{}, {} in all ({}).", plural(scan.notes, "note"), plural(scan.files, "file"), human_size(scan.bytes))));
+                            if scan.obsidian {
+                                ui.label(egui::RichText::new("This is an Obsidian vault. Its notes and links work as they are; Obsidian's own settings folder is left out.").small().color(p.muted));
+                            }
+                            if scan.links > 0 && scan.broken.is_empty() {
+                                ui.label(egui::RichText::new(format!("✓ All {} links lead to a note or file.", scan.links)).small().color(p.accent));
+                            } else if !scan.broken.is_empty() {
+                                ui.label(egui::RichText::new(format!("{} of {} links lead nowhere yet (they already did before importing):", scan.broken.len(), scan.links)).small().color(p.amber));
+                                egui::ScrollArea::vertical().id_salt("broken").max_height(90.).show(ui, |ui| {
+                                    for (n, l) in scan.broken.iter().take(100) {
+                                        ui.label(egui::RichText::new(format!("{}: [[{l}]]", stem(n))).small().color(p.muted));
+                                    }
+                                });
+                            }
                             if !scan.problems.is_empty() {
                                 ui.label(egui::RichText::new(format!("{} can't be synced:", plural(scan.problems.len(), "file"))).color(p.red));
                                 egui::ScrollArea::vertical().max_height(120.).show(ui, |ui| {
