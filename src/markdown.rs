@@ -1,0 +1,309 @@
+//! Styles for Markdown source text, so the editor can highlight it while the text itself
+//! stays exactly as typed. Every byte gets a style; the result is a list of runs that
+//! together cover the whole text.
+
+use std::ops::Range;
+
+/// What a run of Markdown source is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Kind {
+    #[default]
+    Text,
+    /// Syntax characters such as `#`, `**` or backticks.
+    Marker,
+    /// Inline `code`.
+    Code,
+    /// A line inside a fenced code block.
+    CodeBlock,
+    /// The visible part of a `[[wiki link]]` or `[link](url)`.
+    Link,
+    /// The brackets and URL around a link.
+    LinkMarker,
+    /// `#tag`
+    Tag,
+    /// List bullets, numbers, `>` and a checked task box.
+    ListMarker,
+    /// Quoted text and finished tasks.
+    Quiet,
+    /// A ` ^block-id` at the end of a line.
+    BlockId,
+    /// `---`
+    Rule,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Style {
+    pub kind: Kind,
+    /// Heading level 1–6, or 0.
+    pub heading: u8,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    /// Set in monospace (code and code fences).
+    pub mono: bool,
+}
+
+/// Style runs (byte ranges) covering all of `text`.
+pub fn styles(text: &str) -> Vec<(Range<usize>, Style)> {
+    let mut st = vec![Style::default(); text.len()];
+    let mut at = 0;
+    let mut fence = false;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let trimmed = body.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = !fence;
+            fill(&mut st[at..at + body.len()], Style { kind: Kind::Marker, mono: true, ..Default::default() });
+        } else if fence {
+            fill(&mut st[at..at + body.len()], Style { kind: Kind::CodeBlock, mono: true, ..Default::default() });
+        } else {
+            line_styles(body, &mut st[at..at + body.len()]);
+        }
+        at += line.len();
+    }
+    let mut runs: Vec<(Range<usize>, Style)> = Vec::new();
+    for (i, s) in st.into_iter().enumerate() {
+        match runs.last_mut() {
+            Some((r, last)) if *last == s => r.end = i + 1,
+            _ => runs.push((i..i + 1, s)),
+        }
+    }
+    runs
+}
+
+fn fill(st: &mut [Style], s: Style) {
+    for x in st {
+        *x = s;
+    }
+}
+
+/// Byte offset where a trailing ` ^block-id` starts.
+fn block_id_start(line: &str) -> Option<usize> {
+    let t = line.trim_end();
+    let i = t.rfind(" ^")?;
+    let id = &t[i + 2..];
+    (i > 0 && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(i)
+}
+
+fn heading_level(s: &str) -> Option<usize> {
+    let n = s.bytes().take_while(|b| *b == b'#').count();
+    ((1..=6).contains(&n) && s.as_bytes().get(n) == Some(&b' ')).then_some(n)
+}
+
+fn is_rule(s: &str) -> bool {
+    let t = s.trim();
+    t.len() >= 3 && ["-", "*", "_"].iter().any(|c| t.chars().all(|x| x.to_string() == *c || x == ' ') && t.contains(c))
+}
+
+/// Length of a list marker such as `- `, `* `, `+ ` or `12. ` at the start of `s`.
+fn list_marker(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    if b.len() >= 2 && matches!(b[0], b'-' | b'*' | b'+') && b[1] == b' ' {
+        return Some(2);
+    }
+    let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    (digits > 0 && digits <= 9 && matches!(b.get(digits), Some(b'.' | b')')) && b.get(digits + 1) == Some(&b' ')).then_some(digits + 2)
+}
+
+fn line_styles(body: &str, st: &mut [Style]) {
+    let mut end = body.len();
+    if let Some(i) = block_id_start(body) {
+        fill(&mut st[i..], Style { kind: Kind::BlockId, ..Default::default() });
+        end = i;
+    }
+    let t = &body[..end];
+    let ws = t.len() - t.trim_start().len();
+    let rest = &t[ws..];
+    let mut base = Style::default();
+    let mut start = ws;
+    if let Some(level) = heading_level(rest) {
+        base.heading = level as u8;
+        base.bold = true;
+        fill(&mut st[ws..ws + level + 1], Style { kind: Kind::Marker, ..base });
+        start = ws + level + 1;
+    } else if is_rule(rest) {
+        fill(&mut st[..end], Style { kind: Kind::Rule, ..Default::default() });
+        return;
+    } else if rest.starts_with('>') {
+        let n = if rest.starts_with("> ") { 2 } else { 1 };
+        fill(&mut st[ws..ws + n], Style { kind: Kind::ListMarker, ..Default::default() });
+        base.kind = Kind::Quiet;
+        base.italic = true;
+        start = ws + n;
+    } else if let Some(n) = list_marker(rest) {
+        fill(&mut st[ws..ws + n], Style { kind: Kind::ListMarker, ..Default::default() });
+        start = ws + n;
+        let after = &t[start..];
+        if after.starts_with("[ ] ") {
+            fill(&mut st[start..start + 3], Style { kind: Kind::Marker, ..Default::default() });
+            start += 3;
+        } else if after.starts_with("[x] ") || after.starts_with("[X] ") {
+            fill(&mut st[start..start + 3], Style { kind: Kind::ListMarker, ..Default::default() });
+            start += 3;
+            base.kind = Kind::Quiet;
+            base.strike = true;
+        }
+    }
+    inline(&t[start..], &mut st[start..end], base);
+}
+
+/// Where the closing `marker` for an opening one ends up: preceded by a non-space, and
+/// for a single `*` or `_` not part of a doubled one.
+fn find_close(s: &str, from: usize, marker: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut i = from + 1;
+    while i + marker.len() <= s.len() {
+        if s[i..].starts_with(marker) && !b[i - 1].is_ascii_whitespace() {
+            let single = marker.len() == 1;
+            let doubled = single && (b.get(i + 1) == Some(&b[i]) || b[i - 1] == b[i]);
+            let word_after = marker == "_" && b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric());
+            if !doubled && !word_after {
+                return Some(i);
+            }
+            if doubled && single {
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn inline(s: &str, st: &mut [Style], base: Style) {
+    fill(st, base);
+    let b = s.as_bytes();
+    let marker = Style { kind: Kind::Marker, heading: base.heading, bold: base.bold, ..Default::default() };
+    let link_marker = Style { kind: Kind::LinkMarker, ..marker };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'`' => {
+                if let Some(j) = s[i + 1..].find('`').map(|j| i + 1 + j) {
+                    let code = Style { kind: Kind::Code, mono: true, heading: base.heading, ..Default::default() };
+                    fill(&mut st[i..=i], Style { kind: Kind::Marker, ..code });
+                    fill(&mut st[i + 1..j], code);
+                    fill(&mut st[j..=j], Style { kind: Kind::Marker, ..code });
+                    i = j + 1;
+                    continue;
+                }
+            }
+            b'[' if s[i..].starts_with("[[") => {
+                if let Some(j) = s[i + 2..].find("]]").map(|j| i + 2 + j) {
+                    fill(&mut st[i..i + 2], link_marker);
+                    fill(&mut st[i + 2..j], Style { kind: Kind::Link, ..base });
+                    fill(&mut st[j..j + 2], link_marker);
+                    i = j + 2;
+                    continue;
+                }
+            }
+            b'[' => {
+                let close = s[i + 1..].find("](").map(|c| i + 1 + c);
+                if let Some(c) = close.filter(|c| !s[i + 1..*c].contains(']')) {
+                    if let Some(e) = s[c + 2..].find(')').map(|e| c + 2 + e) {
+                        fill(&mut st[i..=i], link_marker);
+                        inline(&s[i + 1..c], &mut st[i + 1..c], Style { kind: Kind::Link, ..base });
+                        fill(&mut st[c..=e], link_marker);
+                        i = e + 1;
+                        continue;
+                    }
+                }
+            }
+            c @ (b'*' | b'_' | b'~') => {
+                let double = b.get(i + 1) == Some(&c);
+                if c == b'~' && !double {
+                    i += 1;
+                    continue;
+                }
+                let m = if double { 2 } else { 1 };
+                let next_ok = s[i + m..].chars().next().is_some_and(|x| !x.is_whitespace());
+                let prev_ok = c != b'_' || i == 0 || !b[i - 1].is_ascii_alphanumeric();
+                if next_ok && prev_ok {
+                    if let Some(j) = find_close(s, i + m - 1, &s[i..i + m]).filter(|j| *j > i + m) {
+                        let mut inner = base;
+                        match (c, double) {
+                            (b'~', _) => inner.strike = true,
+                            (_, true) => inner.bold = true,
+                            _ => inner.italic = true,
+                        }
+                        inline(&s[i + m..j], &mut st[i + m..j], inner);
+                        fill(&mut st[i..i + m], marker);
+                        fill(&mut st[j..j + m], marker);
+                        i = j + m;
+                        continue;
+                    }
+                }
+                i += m;
+                continue;
+            }
+            b'#' if i == 0 || b[i - 1].is_ascii_whitespace() => {
+                let len = s[i + 1..].find(|c: char| !(c.is_alphanumeric() || "-_/".contains(c))).unwrap_or(s.len() - i - 1);
+                let tag = &s[i + 1..i + 1 + len];
+                if !tag.is_empty() && !tag.chars().all(|c| c.is_ascii_digit()) {
+                    fill(&mut st[i..i + 1 + len], Style { kind: Kind::Tag, ..base });
+                    i += 1 + len;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text of every run of `kind`.
+    fn of(text: &str, kind: Kind) -> Vec<&str> {
+        styles(text).into_iter().filter(|(_, s)| s.kind == kind).map(|(r, _)| &text[r]).collect()
+    }
+
+    #[test]
+    fn runs_cover_the_text() {
+        let text = "# Té\n**b** *i* `c` [[L]] [x](u) #tag ~~s~~ ^id-1\n```\ncode\n```\n> q\n- [x] done\n---\n";
+        let runs = styles(text);
+        assert_eq!(runs.first().unwrap().0.start, 0);
+        assert_eq!(runs.last().unwrap().0.end, text.len());
+        assert!(runs.windows(2).all(|w| w[0].0.end == w[1].0.start));
+    }
+
+    #[test]
+    fn headings_and_emphasis() {
+        let runs = styles("## Goals now");
+        assert_eq!(runs[0], (0..3, Style { kind: Kind::Marker, heading: 2, bold: true, ..Default::default() }));
+        assert_eq!(runs[1].1.heading, 2);
+        assert_eq!(of("a **bold** b", Kind::Marker), vec!["**", "**"]);
+        let s = styles("a **bold** b");
+        assert!(s.iter().any(|(r, st)| &"a **bold** b"[r.clone()] == "bold" && st.bold));
+        let s = styles("an *it* and snake_case_word");
+        assert!(s.iter().any(|(r, st)| &"an *it* and snake_case_word"[r.clone()] == "it" && st.italic));
+        assert_eq!(of("snake_case_word", Kind::Marker), Vec::<&str>::new());
+        assert_eq!(of("2 * 3 * 4", Kind::Marker), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn links_code_tags_and_ids() {
+        assert_eq!(of("see [[Plan#Goals]] now", Kind::Link), vec!["Plan#Goals"]);
+        assert_eq!(of("see [[Plan]] now", Kind::LinkMarker), vec!["[[", "]]"]);
+        assert_eq!(of("a [site](https://x.y) b", Kind::Link), vec!["site"]);
+        assert_eq!(of("a [site](https://x.y) b", Kind::LinkMarker), vec!["[", "](https://x.y)"]);
+        assert_eq!(of("run `cargo **x**` ok", Kind::Code), vec!["cargo **x**"]);
+        assert_eq!(of("hi #rust and #1 or a#b", Kind::Tag), vec!["#rust"]);
+        assert_eq!(of("Ship it ^k3x9qa", Kind::BlockId), vec![" ^k3x9qa"]);
+        assert_eq!(of("```rs\nlet x = 1;\n```", Kind::CodeBlock), vec!["let x = 1;"]);
+        assert_eq!(of("# not\n```\n# code\n```", Kind::CodeBlock), vec!["# code"]);
+    }
+
+    #[test]
+    fn lists_quotes_and_rules() {
+        assert_eq!(of("- item\n  12. sub", Kind::ListMarker), vec!["- ", "12. "]);
+        assert_eq!(of("- [x] done", Kind::ListMarker), vec!["- [x]"]);
+        assert_eq!(of("- [x] done", Kind::Quiet), vec![" done"]);
+        assert_eq!(of("- [ ] todo", Kind::Marker), vec!["[ ]"]);
+        assert_eq!(of("> wise words", Kind::Quiet), vec!["wise words"]);
+        assert_eq!(of("---", Kind::Rule), vec!["---"]);
+        assert_eq!(of("-- x", Kind::Rule), Vec::<&str>::new());
+    }
+}

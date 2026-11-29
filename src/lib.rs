@@ -383,5 +383,6 @@ pub fn api() -> Router<Vault> {
         .route("/vaults/{vault}/changes", get(named_changes))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
+pub mod markdown;
 pub mod sync;
 pub mod update;

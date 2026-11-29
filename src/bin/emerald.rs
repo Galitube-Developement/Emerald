@@ -119,6 +119,9 @@ struct Pal {
     link: Color32,
     red: Color32,
     amber: Color32,
+    /// Background and text of code in the editor.
+    code_bg: Color32,
+    code: Color32,
 }
 const DARK: Pal = Pal {
     bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
@@ -133,6 +136,8 @@ const DARK: Pal = Pal {
     link: Color32::from_rgb(0x46, 0xd1, 0x9c),
     red: Color32::from_rgb(0xe5, 0x53, 0x4b),
     amber: Color32::from_rgb(0xf0, 0xa7, 0x3a),
+    code_bg: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+    code: Color32::from_rgb(0xe6, 0xc0, 0x8a),
 };
 const LIGHT: Pal = Pal {
     bg: Color32::from_rgb(0xff, 0xff, 0xff),
@@ -147,6 +152,8 @@ const LIGHT: Pal = Pal {
     link: Color32::from_rgb(0x15, 0x8a, 0x5e),
     red: Color32::from_rgb(0xc9, 0x3a, 0x31),
     amber: Color32::from_rgb(0xb8, 0x6e, 0x00),
+    code_bg: Color32::from_rgb(0xf1, 0xf3, 0xf2),
+    code: Color32::from_rgb(0xa8, 0x4a, 0x1e),
 };
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
 fn pal() -> &'static Pal {
@@ -171,15 +178,25 @@ fn fonts(ctx: &egui::Context) {
     let fallback = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
     fonts.families.insert(egui::FontFamily::Proportional, [vec!["inter".to_owned()], fallback.clone()].concat());
     fonts.families.insert(egui::FontFamily::Name("bold".into()), [vec!["inter-bold".to_owned()], fallback].concat());
-    fonts.families.get_mut(&egui::FontFamily::Monospace).unwrap().insert(0, "inter".into());
+    // Monospace stays egui's bundled code font, for code in the editor and preview.
     ctx.set_fonts(fonts);
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = Vec2::new(6., 3.);
-        s.spacing.button_padding = Vec2::new(10., 5.);
+        use egui::{FontFamily, FontId, TextStyle};
+        // Compact, desktop-tool proportions.
+        s.text_styles = [
+            (TextStyle::Small, FontId::proportional(11.)),
+            (TextStyle::Body, FontId::proportional(13.)),
+            (TextStyle::Button, FontId::proportional(13.)),
+            (TextStyle::Monospace, FontId::monospace(12.5)),
+            (TextStyle::Heading, FontId::new(15., FontFamily::Name("bold".into()))),
+        ]
+        .into();
+        s.spacing.item_spacing = Vec2::new(6., 4.);
+        s.spacing.button_padding = Vec2::new(8., 3.);
+        s.spacing.interact_size.y = 22.;
+        s.spacing.window_margin = egui::Margin::same(12);
+        s.spacing.menu_margin = egui::Margin::same(5);
         s.spacing.scroll = egui::style::ScrollStyle::solid();
-        for (_, f) in s.text_styles.iter_mut() {
-            f.size = (f.size * 0.95).max(12.);
-        }
     });
 }
 fn apply_theme(ctx: &egui::Context, light: bool) {
@@ -196,8 +213,12 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
     v.text_cursor.stroke = egui::Stroke::new(2.0_f32, p.accent);
     v.hyperlink_color = p.link;
     v.window_stroke = egui::Stroke::new(1.0_f32, p.line);
-    v.window_corner_radius = egui::CornerRadius::same(10);
-    let r = egui::CornerRadius::same(5);
+    v.window_corner_radius = egui::CornerRadius::same(8);
+    v.menu_corner_radius = egui::CornerRadius::same(6);
+    let shade = |a: u8| Color32::from_black_alpha(if light { a / 3 } else { a });
+    v.window_shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: shade(120) };
+    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: shade(90) };
+    let r = egui::CornerRadius::same(4);
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
     w.inactive.weak_bg_fill = p.bg;
@@ -241,6 +262,11 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "chev" => ico!("chev"),
         "back" => ico!("back"),
         "fwd" => ico!("fwd"),
+        "theme" => ico!("theme"),
+        "keys" => ico!("keys"),
+        "info" => ico!("info"),
+        "note" => ico!("note"),
+        "cmd" => ico!("cmd"),
         _ => ico!("panel"),
     }
 }
@@ -264,6 +290,158 @@ fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 fn muted(t: impl Into<String>) -> egui::RichText {
     egui::RichText::new(t.into()).color(pal().muted)
+}
+/// A key cap such as `Ctrl`, for shortcuts.
+fn kbd(ui: &mut egui::Ui, key: &str) {
+    let p = pal();
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(egui::Stroke::new(1.0_f32, p.line))
+        .corner_radius(3)
+        .inner_margin(egui::Margin::symmetric(5, 1))
+        .show(ui, |ui| ui.label(egui::RichText::new(key).size(11.).color(p.muted)));
+}
+/// A shortcut such as `Ctrl+Shift+L` as key caps; alternatives are separated by ", ".
+fn shortcut(ui: &mut egui::Ui, keys: &str) {
+    ui.spacing_mut().item_spacing.x = 3.;
+    for (n, alt) in keys.split(", ").enumerate() {
+        if n > 0 {
+            ui.label(muted("or").size(11.));
+        }
+        if alt.contains(' ') || alt == "+" {
+            kbd(ui, alt);
+        } else {
+            for k in alt.split('+').filter(|k| !k.is_empty()) {
+                kbd(ui, k);
+            }
+        }
+    }
+}
+/// An on/off switch.
+fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let p = pal();
+    let (rect, mut r) = ui.allocate_exact_size(Vec2::new(32., 18.), egui::Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let t = ui.ctx().animate_bool_responsive(r.id, *on);
+    let bg = if *on { p.accent } else if r.hovered() { p.line } else { p.sel };
+    ui.painter().rect_filled(rect, 9., bg);
+    let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, t);
+    ui.painter().circle_filled(Pos2::new(x, rect.center().y), 6.5, Color32::WHITE);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+/// A settings row: title and description on the left, the control on the right.
+fn setting(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
+    let p = pal();
+    ui.horizontal(|ui| {
+        let w = (ui.available_width() - 230.).max(160.);
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            ui.label(egui::RichText::new(title).color(p.text));
+            if !desc.is_empty() {
+                ui.label(egui::RichText::new(desc).small().color(p.muted));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+    ui.add_space(4.);
+    ui.separator();
+    ui.add_space(4.);
+}
+/// A row of joined buttons choosing one value.
+fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let p = pal();
+    let mut changed = false;
+    egui::Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0_f32, p.line)).corner_radius(5).inner_margin(2).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.;
+        // Read left to right even inside a right-to-left row.
+        let rtl = ui.layout().prefer_right_to_left();
+        let ordered: Vec<&(T, &str)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
+        for (v, label) in ordered {
+            let on = *value == *v;
+            let b = egui::Button::new(egui::RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.sel } else { Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(4);
+            if ui.add(b).clicked() && !on {
+                *value = *v;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+/// Lay `add` out in a column at most `max` wide, centred in the space available.
+fn centered<R>(ui: &mut egui::Ui, max: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let avail = ui.available_width();
+    if avail <= max {
+        return add(ui);
+    }
+    let left = ui.cursor().min.x + ((avail - max) / 2.).floor();
+    let rect = Rect::from_min_max(Pos2::new(left, ui.cursor().min.y), Pos2::new(left + max, ui.max_rect().bottom()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)), add).inner
+}
+/// Rendered Markdown reads a little larger than the interface around it.
+fn reading_style(ui: &mut egui::Ui) {
+    let st = ui.style_mut();
+    st.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(EDITOR_SIZE));
+    st.text_styles.insert(egui::TextStyle::Heading, egui::FontId::new(22., egui::FontFamily::Name("bold".into())));
+    st.text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.));
+    st.spacing.item_spacing.y = 6.;
+}
+/// The widest the note column grows with "Readable line length" on.
+const READABLE: f32 = 760.;
+/// Body text size in the editor.
+const EDITOR_SIZE: f32 = 14.5;
+/// Lay out Markdown source with its syntax highlighted. The text itself is unchanged, so
+/// cursor positions stay the same as in plain text.
+fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
+    use emerald::markdown::{styles, Kind};
+    let p = pal();
+    let mut job = egui::text::LayoutJob::default();
+    for (r, st) in styles(text) {
+        let mono = st.mono;
+        let size = match st.heading {
+            1 => 22.,
+            2 => 19.,
+            3 => 16.5,
+            4 => 15.5,
+            _ if st.kind == Kind::BlockId => 12.,
+            _ if mono => EDITOR_SIZE - 1.5,
+            _ => EDITOR_SIZE,
+        };
+        let family = if mono {
+            egui::FontFamily::Monospace
+        } else if st.bold {
+            egui::FontFamily::Name("bold".into())
+        } else {
+            egui::FontFamily::Proportional
+        };
+        let color = match st.kind {
+            Kind::Marker | Kind::LinkMarker | Kind::BlockId | Kind::Rule => p.muted,
+            Kind::Link => p.link,
+            Kind::Tag | Kind::ListMarker => p.accent,
+            Kind::Quiet => p.muted,
+            Kind::Code => p.code,
+            Kind::Text | Kind::CodeBlock => p.text,
+        };
+        let row = if st.heading > 0 { size * 1.45 } else { EDITOR_SIZE * 1.5 };
+        job.append(
+            &text[r],
+            0.,
+            egui::TextFormat {
+                font_id: egui::FontId::new(size, family),
+                color,
+                background: if mono { p.code_bg } else { Color32::TRANSPARENT },
+                italics: st.italic,
+                strikethrough: if st.strike { egui::Stroke::new(1.0_f32, p.muted) } else { egui::Stroke::NONE },
+                line_height: Some(row),
+                valign: egui::Align::Center,
+                ..Default::default()
+            },
+        );
+    }
+    job.wrap.max_width = wrap;
+    ui.fonts(|f| f.layout_job(job))
 }
 
 // ---------------------------------------------------------------- pure helpers
@@ -524,6 +702,26 @@ fn fuzzy(hay: &str, q: &str) -> Option<i32> {
     }
     Some(500 - gaps)
 }
+/// Char positions in `hay` that `q` matched, for highlighting (same rules as `fuzzy`).
+fn fuzzy_hits(hay: &str, q: &str) -> Vec<usize> {
+    let hay: Vec<char> = hay.chars().flat_map(char::to_lowercase).collect();
+    let q: Vec<char> = q.chars().flat_map(char::to_lowercase).collect();
+    if q.is_empty() || hay.len() < q.len() {
+        return Vec::new();
+    }
+    if let Some(i) = (0..=hay.len() - q.len()).find(|i| hay[*i..*i + q.len()] == q[..]) {
+        return (i..i + q.len()).collect();
+    }
+    let mut out = Vec::new();
+    let mut qi = 0;
+    for (i, h) in hay.iter().enumerate() {
+        if qi < q.len() && *h == q[qi] {
+            out.push(i);
+            qi += 1;
+        }
+    }
+    out
+}
 fn ago(t: Instant) -> String {
     let s = t.elapsed().as_secs();
     match s {
@@ -693,6 +891,12 @@ mod tests {
         assert!(scan_folder(&d.path().join("missing")).is_err());
     }
     #[test]
+    fn fuzzy_hits_mark_matched_chars() {
+        assert_eq!(fuzzy_hits("New note", "note"), vec![4, 5, 6, 7]);
+        assert_eq!(fuzzy_hits("Open graph view", "ogv"), vec![0, 5, 11]);
+        assert_eq!(fuzzy_hits("abc", ""), Vec::<usize>::new());
+    }
+    #[test]
     fn fuzzy_prefers_contiguous_matches() {
         assert!(fuzzy("Website redesign", "web").unwrap() > fuzzy("Weekly sync", "wey").unwrap_or(-1));
         assert!(fuzzy("Kickoff", "kff").is_some());
@@ -719,6 +923,12 @@ struct Prefs {
     /// A version the user chose to skip: it isn't offered again, a later one is.
     #[serde(default)]
     skip_version: Option<String>,
+    /// Let notes use the full window width instead of a comfortable reading column.
+    #[serde(default)]
+    full_width: bool,
+    /// Show Markdown source plainly in the editor, without highlighting.
+    #[serde(default)]
+    plain_editor: bool,
 }
 /// How the file tree and search results are ordered.
 #[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Clone, Copy)]
@@ -2550,6 +2760,7 @@ impl eframe::App for Notebook {
                         self.peek_cache.add_link_hook(format!("emerald:{t}"));
                     }
                     egui::ScrollArea::vertical().id_salt(("peek", &pk.note)).auto_shrink([false, false]).show(ui, |ui| {
+                        reading_style(ui);
                         if let Some(a) = &pk.anchor {
                             match anchor_excerpt(&text, a) {
                                 Some(ex) => {
@@ -2804,145 +3015,149 @@ impl eframe::App for Notebook {
                     });
                     return;
                 }
-                if self.sync_state == SyncState::Off && !self.banner_off {
-                    ui.horizontal(|ui| {
-                        ui.label(muted("Want these notes on another device?"));
-                        if ui.link("Set up sync").clicked() {
-                            self.settings = Some(Section::Sync)
-                        }
-                        if ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Don't show again").clicked() {
-                            self.banner_off = true;
-                            let _ = fs::write(banner_flag(&self.vault.root), "");
-                        }
-                    });
-                }
-                // Title: the note's own name, with its folder as a breadcrumb.
-                let folder = folder_of(&self.doc.name).to_owned();
-                if !folder.is_empty() {
-                    ui.label(muted(folder.trim_end_matches('/').replace('/', " › ") + " ›"));
-                }
-                let current = leaf(&self.doc.name).to_owned();
-                let hovering = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 40.)));
-                let editing = ui.memory(|m| m.has_focus(egui::Id::new("title")));
-                let frame = egui::Frame::new()
-                    .stroke(egui::Stroke::new(1.0_f32, if hovering || editing { p.line } else { Color32::TRANSPARENT }))
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::symmetric(4, 0));
-                let t = frame
-                    .show(ui, |ui| {
+                let col = if self.prefs.full_width { f32::INFINITY } else { READABLE };
+                centered(ui, col, |ui| {
+                    if self.sync_state == SyncState::Off && !self.banner_off {
                         ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let hint = if editing { "Enter to rename" } else if hovering && !self.busy() { "click to rename" } else { "" };
-                                ui.add_sized([110., 20.], egui::Label::new(muted(hint)));
-                                egui::TextEdit::singleline(&mut self.title)
-                                    .id(egui::Id::new("title"))
-                                    .font(egui::FontId::new(26., egui::FontFamily::Name("bold".into())))
-                                    .frame(false)
-                                    .desired_width(ui.available_width())
-                                    .show(ui)
+                            ui.label(muted("Want these notes on another device?"));
+                            if ui.link("Set up sync").clicked() {
+                                self.settings = Some(Section::Sync)
+                            }
+                            if ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Don't show again").clicked() {
+                                self.banner_off = true;
+                                let _ = fs::write(banner_flag(&self.vault.root), "");
+                            }
+                        });
+                    }
+                    // Title: the note's own name, with its folder as a breadcrumb.
+                    let folder = folder_of(&self.doc.name).to_owned();
+                    if !folder.is_empty() {
+                        ui.label(muted(folder.trim_end_matches('/').replace('/', " › ") + " ›"));
+                    }
+                    let current = leaf(&self.doc.name).to_owned();
+                    let hovering = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 34.)));
+                    let editing = ui.memory(|m| m.has_focus(egui::Id::new("title")));
+                    let frame = egui::Frame::new()
+                        .stroke(egui::Stroke::new(1.0_f32, if hovering || editing { p.line } else { Color32::TRANSPARENT }))
+                        .corner_radius(6)
+                        .inner_margin(egui::Margin::symmetric(4, 0));
+                    let t = frame
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let hint = if editing { "Enter to rename" } else if hovering && !self.busy() { "click to rename" } else { "" };
+                                    ui.add_sized([110., 20.], egui::Label::new(muted(hint)));
+                                    egui::TextEdit::singleline(&mut self.title)
+                                        .id(egui::Id::new("title"))
+                                        .font(egui::FontId::new(22., egui::FontFamily::Name("bold".into())))
+                                        .frame(false)
+                                        .desired_width(ui.available_width())
+                                        .show(ui)
+                                })
+                                .inner
                             })
                             .inner
                         })
-                        .inner
-                    })
-                    .inner;
-                self.tour_rects[2] = Some(t.response.rect.expand(4.));
-                let t_resp = t.response.clone().on_hover_text("Click to rename this note");
-                if std::mem::take(&mut self.focus_title) {
-                    t_resp.request_focus();
-                }
-                if std::mem::take(&mut self.select_title) {
-                    let mut st = t.state.clone();
-                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(self.title.chars().count()))));
-                    st.store(ui.ctx(), t_resp.id);
-                }
-                if t_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.title = current.clone();
-                    ui.memory_mut(|m| m.surrender_focus(t_resp.id));
-                } else if t_resp.lost_focus() {
-                    let typed = self.title.trim().to_owned();
-                    if typed.is_empty() {
+                        .inner;
+                    self.tour_rects[2] = Some(t.response.rect.expand(4.));
+                    let t_resp = t.response.clone().on_hover_text("Click to rename this note");
+                    if std::mem::take(&mut self.focus_title) {
+                        t_resp.request_focus();
+                    }
+                    if std::mem::take(&mut self.select_title) {
+                        let mut st = t.state.clone();
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(self.title.chars().count()))));
+                        st.store(ui.ctx(), t_resp.id);
+                    }
+                    if t_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.title = current.clone();
-                    } else if typed != current {
-                        // A name with a slash is a full path; otherwise keep the folder.
-                        let to = if typed.contains('/') { typed } else { format!("{folder}{typed}") };
-                        if let Err(e) = self.rename_to(to) {
-                            result = Err(e);
+                        ui.memory_mut(|m| m.surrender_focus(t_resp.id));
+                    } else if t_resp.lost_focus() {
+                        let typed = self.title.trim().to_owned();
+                        if typed.is_empty() {
                             self.title = current.clone();
+                        } else if typed != current {
+                            // A name with a slash is a full path; otherwise keep the folder.
+                            let to = if typed.contains('/') { typed } else { format!("{folder}{typed}") };
+                            if let Err(e) = self.rename_to(to) {
+                                result = Err(e);
+                                self.title = current.clone();
+                            }
+                        }
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.focus_editor = true;
                         }
                     }
-                    if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        self.focus_editor = true;
-                    }
-                }
-                // Toolbar.
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.view, View::Edit, "Edit");
-                    ui.selectable_value(&mut self.view, View::Preview, "Preview");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button("•••", |ui| {
-                            if ui.button("Rename").clicked() {
-                                self.focus_title = true;
-                                self.select_title = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Move to folder…").clicked() {
-                                self.move_win = Some((self.doc.name.clone(), folder.trim_end_matches('/').to_owned()));
-                                ui.close_menu();
-                            }
-                            if ui.button("Duplicate").clicked() {
-                                act = Some(Act::Duplicate(self.doc.name.clone()));
-                                ui.close_menu();
-                            }
-                            if ui.button("Save now").on_hover_text("Save and sync now. Notes also save and sync when you pause for a few seconds").clicked() {
-                                result = self.save_and_sync(ctx);
-                                ui.close_menu();
-                            }
-                            if ui.button("Reload from disk").on_hover_text("Discard this editor buffer and read the file again").clicked() {
-                                result = self.load(self.doc.name.clone());
-                                ui.close_menu();
-                            }
-                            if ui.button("Reveal in file manager").clicked() {
-                                act = Some(Act::Reveal(self.doc.name.clone()));
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button(egui::RichText::new("Delete…").color(p.red)).clicked() {
-                                self.confirm_delete = Some(self.doc.name.clone());
-                                ui.close_menu();
+                    // Toolbar.
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.view, View::Edit, "Edit");
+                        ui.selectable_value(&mut self.view, View::Preview, "Preview");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.menu_button("•••", |ui| {
+                                if ui.button("Rename").clicked() {
+                                    self.focus_title = true;
+                                    self.select_title = true;
+                                    ui.close_menu();
+                                }
+                                if ui.button("Move to folder…").clicked() {
+                                    self.move_win = Some((self.doc.name.clone(), folder.trim_end_matches('/').to_owned()));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Duplicate").clicked() {
+                                    act = Some(Act::Duplicate(self.doc.name.clone()));
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save now").on_hover_text("Save and sync now. Notes also save and sync when you pause for a few seconds").clicked() {
+                                    result = self.save_and_sync(ctx);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Reload from disk").on_hover_text("Discard this editor buffer and read the file again").clicked() {
+                                    result = self.load(self.doc.name.clone());
+                                    ui.close_menu();
+                                }
+                                if ui.button("Reveal in file manager").clicked() {
+                                    act = Some(Act::Reveal(self.doc.name.clone()));
+                                    ui.close_menu();
+                                }
+                                ui.separator();
+                                if ui.button(egui::RichText::new("Delete…").color(p.red)).clicked() {
+                                    self.confirm_delete = Some(self.doc.name.clone());
+                                    ui.close_menu();
+                                }
+                            });
+                            if self.hide_links && ui.button(format!("Linked from {}", backlinks.len())).on_hover_text("Show the notes that link here").clicked() {
+                                self.hide_links = false;
                             }
                         });
-                        if self.hide_links && ui.button(format!("Linked from {}", backlinks.len())).on_hover_text("Show the notes that link here").clicked() {
-                            self.hide_links = false;
-                        }
                     });
-                });
-                // Outgoing links, by note name, once each.
-                let outgoing = unique_raw_links(&self.doc.text);
-                if !outgoing.is_empty() {
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(muted("Links:"));
-                        for raw in outgoing {
-                            let (note, anchor) = split_target(&raw);
-                            let n = note.unwrap_or_else(|| self.doc.name.clone());
-                            let exists = self.notes.contains_key(&n) || n == self.doc.name;
-                            let label = target_label(&n, anchor.as_deref());
-                            let text = if exists { egui::RichText::new(label) } else { egui::RichText::new(format!("{label} (new)")).color(p.muted) };
-                            let tip = if exists { format!("{}\nClick to preview, Shift+click to open", stem(&n)) } else { format!("{} doesn't exist yet. Click to create it.", stem(&n)) };
-                            if ui.link(text).on_hover_text(tip).clicked() {
-                                act = Some(self.link_act(&self.doc.name, &raw, shift))
+                    // Outgoing links, by note name, once each.
+                    let outgoing = unique_raw_links(&self.doc.text);
+                    if !outgoing.is_empty() {
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(muted("Links:"));
+                            for raw in outgoing {
+                                let (note, anchor) = split_target(&raw);
+                                let n = note.unwrap_or_else(|| self.doc.name.clone());
+                                let exists = self.notes.contains_key(&n) || n == self.doc.name;
+                                let label = target_label(&n, anchor.as_deref());
+                                let text = if exists { egui::RichText::new(label) } else { egui::RichText::new(format!("{label} (new)")).color(p.muted) };
+                                let tip = if exists { format!("{}\nClick to preview, Shift+click to open", stem(&n)) } else { format!("{} doesn't exist yet. Click to create it.", stem(&n)) };
+                                if ui.link(text).on_hover_text(tip).clicked() {
+                                    act = Some(self.link_act(&self.doc.name, &raw, shift))
+                                }
                             }
-                        }
-                    });
-                }
+                        });
+                    }
+                });
                 ui.add_space(4.);
-                egui::ScrollArea::vertical().id_salt("document").show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("document").show(ui, |ui| centered(ui, col, |ui| {
                     if self.view == View::Edit {
                         if let Some(a) = self.editor(ui) {
                             act = Some(a);
                         }
                     } else {
+                        reading_style(ui);
                         let md = wiki_to_md(&strip_block_ids(&self.doc.text));
                         let targets = unique_raw_links(&self.doc.text);
                         for t in &targets {
@@ -2956,7 +3171,7 @@ impl eframe::App for Notebook {
                             }
                         }
                     }
-                });
+                }));
             });
         if self.doc.name.is_empty() {
             self.tour_rects[2] = Some(central.response.rect.shrink(40.));
@@ -3108,8 +3323,19 @@ impl Notebook {
                 self.pick = None;
             }
         }
+        let plain = self.prefs.plain_editor;
+        let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
+            if plain {
+                let mut job = egui::text::LayoutJob::simple(text.to_owned(), egui::FontId::proportional(EDITOR_SIZE), pal().text, wrap);
+                job.sections.iter_mut().for_each(|s| s.format.line_height = Some(EDITOR_SIZE * 1.5));
+                ui.fonts(|f| f.layout_job(job))
+            } else {
+                markdown_galley(ui, text, wrap)
+            }
+        };
         let out = egui::TextEdit::multiline(&mut self.doc.text)
             .id(eid)
+            .layouter(&mut layouter)
             .frame(false)
             .hint_text(muted("Start typing… type [[ to link another note. Ctrl+click a link to preview it."))
             .desired_width(f32::INFINITY)
@@ -3323,7 +3549,7 @@ impl Notebook {
         if q.is_empty() {
             // Recently opened notes first.
             for t in self.tabs.iter().rev().filter(|t| **t != self.doc.name).take(5) {
-                shown.push((leaf(t).to_owned(), "recent".into(), format!("note:{t}"), true));
+                shown.push((leaf(t).to_owned(), folder_of(t).trim_end_matches('/').to_owned(), format!("note:{t}"), true));
             }
         } else {
             let mut notes: Vec<(i32, &String)> = self.notes.keys().filter_map(|n| fuzzy(stem(n), &q).map(|s| (s, n))).collect();
@@ -3357,26 +3583,87 @@ impl Notebook {
         let mut chosen: Option<String> = None;
         let mut keep = !esc;
         let before = self.pal_query.clone();
+        let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.side);
         egui::Window::new("palette")
             .title_bar(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0., 80.])
-            .min_width(480.)
-            .max_width(480.)
+            .frame(frame)
+            .anchor(egui::Align2::CENTER_TOP, [0., 72.])
+            .min_width(560.)
+            .max_width(560.)
             .show(ctx, |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.pal_query).hint_text(muted("Jump to a note or run a command…")).desired_width(f32::INFINITY));
-                r.request_focus();
-                ui.separator();
-                egui::ScrollArea::vertical().max_height(360.).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                // Search field with an icon, borderless like a title.
+                egui::Frame::new().inner_margin(egui::Margin { left: 14, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Image::new(svg("search")).tint(p.muted).fit_to_exact_size(Vec2::splat(16.)));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.pal_query)
+                                .frame(false)
+                                .font(egui::FontId::proportional(15.))
+                                .hint_text(muted("Jump to a note or run a command…"))
+                                .desired_width(f32::INFINITY),
+                        );
+                        r.request_focus();
+                    });
+                });
+                let line = ui.available_rect_before_wrap();
+                ui.painter().hline(line.x_range(), line.top(), egui::Stroke::new(1.0_f32, p.line));
+                egui::ScrollArea::vertical().max_height(380.).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.add_space(4.);
                     let w = ui.available_width();
                     let mut last_note = None;
                     for (i, (label, key, id, is_note)) in shown.iter().enumerate() {
                         if last_note != Some(*is_note) {
-                            ui.label(egui::RichText::new(if *is_note { if q.is_empty() { "Recent notes" } else { "Notes" } } else { "Commands" }).small().color(p.muted));
+                            let head = if *is_note { if q.is_empty() { "RECENT" } else { "NOTES" } } else { "COMMANDS" };
+                            ui.add_space(4.);
+                            egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 3)).show(ui, |ui| {
+                                ui.label(egui::RichText::new(head).size(10.5).color(p.muted).extra_letter_spacing(0.6));
+                            });
                             last_note = Some(*is_note);
                         }
                         let sel = i == self.pal_sel;
-                        let b = ui.add(egui::Button::new(label.as_str()).shortcut_text(key.as_str()).selected(sel).frame(sel).min_size(Vec2::new(w, 26.)));
+                        let (rect, b) = ui.allocate_exact_size(Vec2::new(w, 28.), egui::Sense::click());
+                        let row = rect.shrink2(Vec2::new(6., 1.));
+                        if sel {
+                            ui.painter().rect_filled(row, 4., p.sel);
+                            ui.painter().rect_filled(Rect::from_min_size(row.min, Vec2::new(2.5, row.height())), 1., p.accent);
+                        } else if b.hovered() {
+                            ui.painter().rect_filled(row, 4., p.hover);
+                        }
+                        let icon = Rect::from_center_size(Pos2::new(row.left() + 18., row.center().y), Vec2::splat(14.));
+                        egui::Image::new(svg(if *is_note { "note" } else { "cmd" })).tint(if sel { p.accent } else { p.muted }).paint_at(ui, icon);
+                        // The label with the typed letters highlighted.
+                        let hits = fuzzy_hits(label, &q);
+                        let mut job = egui::text::LayoutJob::default();
+                        for (ci, ch) in label.chars().enumerate() {
+                            let hit = hits.contains(&ci);
+                            let fmt = egui::TextFormat {
+                                font_id: egui::FontId::new(13., if hit { egui::FontFamily::Name("bold".into()) } else { egui::FontFamily::Proportional }),
+                                color: if hit { p.accent } else { p.text },
+                                ..Default::default()
+                            };
+                            job.append(&ch.to_string(), 0., fmt);
+                        }
+                        let galley = ui.fonts(|f| f.layout_job(job));
+                        let text_pos = Pos2::new(row.left() + 34., row.center().y - galley.size().y / 2.);
+                        let label_w = galley.size().x;
+                        ui.painter().galley(text_pos, galley, p.text);
+                        // Folder (notes) or shortcut (commands) on the right.
+                        if *is_note {
+                            if !key.is_empty() {
+                                ui.painter().text(Pos2::new(text_pos.x + label_w + 10., row.center().y), egui::Align2::LEFT_CENTER, key, egui::FontId::proportional(11.5), p.muted);
+                            }
+                        } else if !key.is_empty() {
+                            let keys_rect = Rect::from_min_max(Pos2::new(row.center().x, row.top()), Pos2::new(row.right() - 8., row.bottom()));
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(keys_rect).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                                ui.spacing_mut().item_spacing.x = 3.;
+                                let keys: Vec<&str> = key.split('+').collect();
+                                for k in keys.iter().rev() {
+                                    kbd(ui, k);
+                                }
+                            });
+                        }
                         if sel && (up || down) {
                             b.scroll_to_me(None);
                         }
@@ -3388,13 +3675,27 @@ impl Notebook {
                         }
                     }
                     if shown.is_empty() {
-                        ui.label(muted("No matches."));
-                        if ui.button(format!("Create note \"{q}\"")).clicked() {
-                            chosen = Some(format!("note:{}", note_name(&q)));
-                        }
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                            ui.label(muted("No matches."));
+                            ui.add_space(4.);
+                            if ui.button(format!("Create note \"{q}\"")).clicked() {
+                                chosen = Some(format!("note:{}", note_name(&q)));
+                            }
+                        });
                     }
+                    ui.add_space(4.);
                 });
-                ui.label(egui::RichText::new("↑↓ move · Enter run · Esc close").small().color(p.muted));
+                // Key hints.
+                egui::Frame::new().fill(p.ribbon).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        for (k, what) in [("↑↓", "navigate"), ("Enter", "open"), ("Esc", "close")] {
+                            kbd(ui, k);
+                            ui.label(muted(what).size(11.));
+                            ui.add_space(8.);
+                        }
+                    });
+                });
             });
         if self.pal_query != before {
             self.pal_sel = 0;
@@ -3416,71 +3717,147 @@ impl Notebook {
             return;
         };
         let p = pal();
-        let mut open = true;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).default_width(500.).anchor(egui::Align2::CENTER_TOP, [0., 60.]).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (s, l) in [(Section::Sync, "Sync"), (Section::Appearance, "Appearance"), (Section::Vaults, "Vaults"), (Section::Shortcuts, "Shortcuts"), (Section::About, "About")] {
-                    ui.selectable_value(&mut section, s, l);
-                }
-            });
-            ui.separator();
-            match section {
-                Section::Sync => self.sync_section(ui, ctx, result),
-                Section::Appearance => {
-                    ui.label("Theme");
-                    ui.horizontal(|ui| {
-                        let before = self.prefs.theme;
-                        ui.radio_value(&mut self.prefs.theme, ThemePref::System, "Match system");
-                        ui.radio_value(&mut self.prefs.theme, ThemePref::Dark, "Dark");
-                        ui.radio_value(&mut self.prefs.theme, ThemePref::Light, "Light");
-                        if self.prefs.theme != before {
-                            save_json(prefs_file(), &self.prefs);
+        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape)) || ctx.memory(|m| m.focused().is_some());
+        let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.bg);
+        const NAV: f32 = 176.;
+        let (w, h) = (780., 540.);
+        egui::Window::new("Settings")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .frame(frame)
+            .fixed_size([w, h])
+            .anchor(egui::Align2::CENTER_TOP, [0., 48.])
+            .show(ctx, |ui| {
+                let full = Rect::from_min_size(ui.max_rect().min, Vec2::new(w, h));
+                ui.allocate_rect(full, egui::Sense::hover());
+                let nav_rect = Rect::from_min_size(full.min, Vec2::new(NAV, h));
+                ui.painter().rect_filled(nav_rect, egui::CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, p.side);
+                ui.painter().vline(nav_rect.right(), nav_rect.y_range(), egui::Stroke::new(1.0_f32, p.line));
+                // Navigation.
+                ui.scope_builder(egui::UiBuilder::new().max_rect(nav_rect.shrink2(Vec2::new(8., 12.))), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.label(egui::RichText::new("SETTINGS").size(10.5).color(p.muted).extra_letter_spacing(0.6));
+                    ui.add_space(6.);
+                    for (sec, icon, label) in [
+                        (Section::Sync, "sync", "Sync"),
+                        (Section::Appearance, "theme", "Appearance"),
+                        (Section::Vaults, "folder", "Vaults"),
+                        (Section::Shortcuts, "keys", "Shortcuts"),
+                        (Section::About, "info", "About"),
+                    ] {
+                        let on = section == sec;
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), egui::Sense::click());
+                        if on || r.hovered() {
+                            ui.painter().rect_filled(rect, 4., if on { p.sel } else { p.hover });
                         }
+                        let c = if on { p.text } else { p.muted };
+                        egui::Image::new(svg(icon)).tint(if on { p.accent } else { c }).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(15.)));
+                        ui.painter().text(Pos2::new(rect.left() + 32., rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.), c);
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            section = sec;
+                        }
+                    }
+                });
+                // Content.
+                let body = Rect::from_min_max(Pos2::new(nav_rect.right() + 1., full.top()), Pos2::new(full.left() + w, full.top() + h));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(24., 16.))), |ui| {
+                    let (title, desc) = match section {
+                        Section::Sync => ("Sync", ""),
+                        Section::Appearance => ("Appearance", "How Emerald and your notes look."),
+                        Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
+                        Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
+                        Section::About => ("About", "Version and updates."),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(title).size(18.).family(egui::FontFamily::Name("bold".into())).color(p.text));
+                            if !desc.is_empty() {
+                                ui.label(muted(desc));
+                            }
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            if ib(ui, "close", "Close (Esc)", false).clicked() {
+                                open = false;
+                            }
+                        });
                     });
                     ui.add_space(8.);
-                    ui.label("Text size");
-                    ui.horizontal(|ui| {
-                        let z = ctx.zoom_factor();
-                        if ui.button("A−").clicked() {
-                            ctx.set_zoom_factor((z - 0.1).clamp(0.7, 2.));
+                    ui.separator();
+                    ui.add_space(6.);
+                    egui::ScrollArea::vertical().id_salt(("settings", section as u8)).auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_width(ui.available_width() - 8.);
+                        match section {
+                            Section::Sync => self.sync_section(ui, ctx, result),
+                            Section::Appearance => {
+                                setting(ui, "Theme", "Follow the system, or always use dark or light.", |ui| {
+                                    if segmented(ui, &mut self.prefs.theme, &[(ThemePref::System, "System"), (ThemePref::Dark, "Dark"), (ThemePref::Light, "Light")]) {
+                                        save_json(prefs_file(), &self.prefs);
+                                    }
+                                });
+                                setting(ui, "Text size", "Zoom the whole window. Ctrl+= / Ctrl+− / Ctrl+0.", |ui| {
+                                    let z = ctx.zoom_factor();
+                                    if ui.button("Reset").clicked() {
+                                        ctx.set_zoom_factor(1.);
+                                    }
+                                    if ui.button("+").clicked() {
+                                        ctx.set_zoom_factor((z + 0.1).clamp(0.7, 2.));
+                                    }
+                                    ui.add_sized([44., 22.], egui::Label::new(format!("{:.0}%", z * 100.)));
+                                    if ui.button("−").clicked() {
+                                        ctx.set_zoom_factor((z - 0.1).clamp(0.7, 2.));
+                                    }
+                                });
+                                setting(ui, "Readable line length", "Keep notes in a comfortable column instead of the full window width.", |ui| {
+                                    let mut on = !self.prefs.full_width;
+                                    if toggle(ui, &mut on).changed() {
+                                        self.prefs.full_width = !on;
+                                        save_json(prefs_file(), &self.prefs);
+                                    }
+                                });
+                                setting(ui, "Highlight Markdown", "Show headings, emphasis, code and links styled while you edit.", |ui| {
+                                    let mut on = !self.prefs.plain_editor;
+                                    if toggle(ui, &mut on).changed() {
+                                        self.prefs.plain_editor = !on;
+                                        save_json(prefs_file(), &self.prefs);
+                                    }
+                                });
+                            }
+                            Section::Vaults => self.vaults_section(ui),
+                            Section::About => self.about_section(ui, ctx),
+                            Section::Shortcuts => {
+                                for (k, d) in [
+                                    ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),
+                                    ("Ctrl+N", "New note"),
+                                    ("Ctrl+O, Ctrl+Shift+F", "Search notes"),
+                                    ("Ctrl+G", "Graph view"),
+                                    ("Ctrl+W", "Close tab"),
+                                    ("Ctrl+S", "Save and sync now"),
+                                    ("Ctrl+Shift+L", "Copy a link to the line or selection"),
+                                    ("[[", "Link a note, or part of one with [[Note#Heading]]"),
+                                    ("Click", "On a link: preview the note on the side"),
+                                    ("Shift+Click", "On a link: open the note"),
+                                    ("Ctrl+Click", "On a link in the editor: preview it"),
+                                    ("Ctrl+=, Ctrl+−, Ctrl+0", "Zoom in, out, reset"),
+                                    ("Esc", "Close search, palette, preview or rename"),
+                                ] {
+                                    ui.horizontal(|ui| {
+                                        let lw = ui.available_width() - 230.;
+                                        ui.allocate_ui_with_layout(Vec2::new(lw, 20.), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                            ui.set_width(lw);
+                                            ui.add(egui::Label::new(egui::RichText::new(d).color(p.text)).truncate());
+                                        });
+                                        shortcut(ui, k);
+                                    });
+                                    ui.add_space(3.);
+                                    ui.separator();
+                                    ui.add_space(3.);
+                                }
+                            }
                         }
-                        ui.label(format!("{:.0}%", z * 100.));
-                        if ui.button("A+").clicked() {
-                            ctx.set_zoom_factor((z + 0.1).clamp(0.7, 2.));
-                        }
-                        if ui.button("Reset").clicked() {
-                            ctx.set_zoom_factor(1.);
-                        }
-                        ui.label(muted("Ctrl+= / Ctrl+− / Ctrl+0"));
                     });
-                }
-                Section::Vaults => self.vaults_section(ui),
-                Section::About => self.about_section(ui, ctx),
-                Section::Shortcuts => {
-                    egui::Grid::new("keys").num_columns(2).spacing([24., 6.]).show(ui, |ui| {
-                        for (k, d) in [
-                            ("Ctrl+N", "New note"),
-                            ("Ctrl+O, Ctrl+Shift+F", "Search notes"),
-                            ("Ctrl+P, Ctrl+K", "Jump to note / command palette"),
-                            ("Ctrl+G", "Graph view"),
-                            ("Ctrl+W", "Close tab"),
-                            ("Ctrl+S", "Save and sync now (notes also save when you pause for 3 s)"),
-                            ("Ctrl+= / − / 0", "Zoom in / out / reset"),
-                            ("[[", "Link another note; [[Note#Heading]] links to a part of it"),
-                            ("Ctrl+Shift+L", "Copy a link to the current line or selected text"),
-                            ("Click a link", "Preview the note on the side; Shift+click opens it"),
-                            ("Ctrl+click a link", "Preview a link while editing"),
-                            ("Esc", "Close search, palette or rename"),
-                        ] {
-                            ui.label(egui::RichText::new(k).strong());
-                            ui.label(d);
-                            ui.end_row();
-                        }
-                    });
-                }
-            }
-            let _ = p;
-        });
+                });
+            });
         // Opening a vault setup window replaces Settings.
         self.settings = (open && self.setup.is_none()).then_some(section);
         if !open {
