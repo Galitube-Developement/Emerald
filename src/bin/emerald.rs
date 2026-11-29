@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
@@ -281,15 +281,29 @@ fn pick_at(text: &str, cursor: usize) -> Option<(usize, usize, String)> {
     }
     Some((before[..at].chars().count() + 2, cursor, q.to_owned()))
 }
-fn links(text: &str) -> impl Iterator<Item = String> + '_ {
+/// The targets of every `[[target|label]]`, as typed: `Note`, `Note#Heading`, `#^block`.
+fn raw_links(text: &str) -> impl Iterator<Item = &str> + '_ {
     text.split("[[")
         .skip(1)
         .filter_map(|s| s.split_once("]]"))
-        .map(|(s, _)| s.split('|').next().unwrap_or(s))
-        .filter(|s| !s.contains('\n') && !s.trim().is_empty())
-        .map(note_name)
+        .map(|(s, _)| s.split('|').next().unwrap_or(s).trim())
+        .filter(|s| !s.contains('\n') && !s.is_empty())
+}
+/// Split a link target into its note and the part after `#`, if any. A link like
+/// `[[#Heading]]` points into the note it is written in, so its note is `None`.
+fn split_target(raw: &str) -> (Option<String>, Option<String>) {
+    let (note, anchor) = match raw.split_once('#') {
+        Some((n, a)) => (n.trim(), Some(a.trim()).filter(|a| !a.is_empty()).map(str::to_owned)),
+        None => (raw.trim(), None),
+    };
+    ((!note.is_empty()).then(|| note_name(note)), anchor)
+}
+/// The notes a text links to, one entry per link, ignoring links into the same note.
+fn links(text: &str) -> impl Iterator<Item = String> + '_ {
+    raw_links(text).filter_map(|r| split_target(r).0)
 }
 /// Links in first-seen order without repeats.
+#[cfg(test)]
 fn unique_links(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for l in links(text) {
@@ -298,6 +312,122 @@ fn unique_links(text: &str) -> Vec<String> {
         }
     }
     out
+}
+/// Link targets as typed (with their `#` part), in first-seen order without repeats.
+fn unique_raw_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in raw_links(text) {
+        if !out.iter().any(|o| o == l) {
+            out.push(l.to_owned())
+        }
+    }
+    out
+}
+/// The target of the `[[link]]` around char index `at`, as typed.
+fn link_at(text: &str, at: usize) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let line_start = chars[..at.min(chars.len())].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+    let line_end = chars[line_start..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| line_start + i);
+    let line: String = chars[line_start..line_end].iter().collect();
+    let col = at - line_start;
+    let mut from = 0;
+    while let Some(i) = line[from..].find("[[") {
+        let open = from + i;
+        let close = open + 2 + line[open + 2..].find("]]")?;
+        let (a, b) = (line[..open].chars().count(), line[..close + 2].chars().count());
+        if (a..=b).contains(&col) {
+            let inner = &line[open + 2..close];
+            return Some(inner.split('|').next().unwrap_or(inner).trim().to_owned()).filter(|t| !t.is_empty());
+        }
+        from = close + 2;
+    }
+    None
+}
+/// The block ID a line ends with, as in `Some text ^ab12cd`.
+fn block_id(line: &str) -> Option<&str> {
+    let (rest, id) = line.trim_end().rsplit_once(" ^")?;
+    (!rest.trim().is_empty() && !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then_some(id)
+}
+/// A heading line's level and text.
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line.chars().take_while(|c| *c == '#').count();
+    let text = line[level..].strip_prefix(' ')?;
+    (1..=6).contains(&level).then(|| (level, text.trim().trim_end_matches('#').trim()))
+}
+/// Where `[[Note#anchor]]` points inside `text`, as a char range. The anchor is a block ID
+/// (`^ab12cd`), a heading, or otherwise a piece of text, matched without regard to case.
+fn find_anchor(text: &str, anchor: &str) -> Option<(usize, usize)> {
+    let chars = |b: usize| text[..b].chars().count();
+    let mut at = 0;
+    if let Some(id) = anchor.strip_prefix('^') {
+        for line in text.split_inclusive('\n') {
+            if block_id(line) == Some(id) {
+                let body = line.trim_end().rsplit_once(" ^").map_or("", |x| x.0);
+                return Some((chars(at), chars(at + body.len())));
+            }
+            at += line.len();
+        }
+        return None;
+    }
+    for line in text.split_inclusive('\n') {
+        if heading(line).is_some_and(|(_, h)| h.eq_ignore_ascii_case(anchor) || h.to_lowercase() == anchor.to_lowercase()) {
+            return Some((chars(at), chars(at + line.trim_end().len())));
+        }
+        at += line.len();
+    }
+    let (low, q) = (text.to_lowercase(), anchor.to_lowercase());
+    match low.find(&q) {
+        // Lowercasing kept the byte offsets, so they apply to the original text.
+        Some(i) if low.len() == text.len() => Some((chars(i), chars(i + q.len()))),
+        _ => text.find(anchor).map(|i| (chars(i), chars(i + anchor.len()))),
+    }
+}
+/// The lines `[[Note#anchor]]` refers to: a heading's whole section, or the paragraph
+/// that holds the linked line or words.
+fn anchor_excerpt(text: &str, anchor: &str) -> Option<String> {
+    let (start, _) = find_anchor(text, anchor)?;
+    let lines: Vec<&str> = text.lines().collect();
+    let mut row = text.chars().take(start).filter(|c| *c == '\n').count();
+    row = row.min(lines.len().saturating_sub(1));
+    let (from, to) = if let Some((level, _)) = heading(lines[row]).filter(|_| !anchor.starts_with('^')) {
+        let end = lines[row + 1..].iter().position(|l| heading(l).is_some_and(|(lv, _)| lv <= level)).map_or(lines.len(), |i| row + 1 + i);
+        (row, end)
+    } else {
+        // A paragraph ends at a blank line or a heading; a heading right above it stays.
+        let from = match lines[..row].iter().rposition(|l| l.trim().is_empty() || heading(l).is_some()) {
+            Some(i) if heading(lines[i]).is_some() => i,
+            Some(i) => i + 1,
+            None => 0,
+        };
+        let to = lines[row + 1..].iter().position(|l| l.trim().is_empty() || heading(l).is_some()).map_or(lines.len(), |i| row + 1 + i);
+        (from, to)
+    };
+    Some(lines[from..to].join("\n"))
+}
+/// How a link target reads in lists: `Plan › Goals`.
+fn target_label(note: &str, anchor: Option<&str>) -> String {
+    match anchor {
+        Some(a) => format!("{} › {}", leaf(note), a.strip_prefix('^').map_or(a, |_| "linked line")),
+        None => leaf(note).to_owned(),
+    }
+}
+/// A short random block ID such as `k3x9qa`.
+fn new_block_id() -> String {
+    use rand::Rng;
+    let mut r = rand::thread_rng();
+    (0..6).map(|_| char::from(b"abcdefghijklmnopqrstuvwxyz0123456789"[r.gen_range(0..36)])).collect()
+}
+/// Drop the ` ^id` block markers from line ends, so the preview doesn't show them.
+fn strip_block_ids(text: &str) -> String {
+    text.split_inclusive('\n')
+        .map(|l| match block_id(l) {
+            Some(id) => {
+                let body = &l.trim_end()[..l.trim_end().len() - id.len() - 2];
+                format!("{body}{}", if l.ends_with('\n') { "\n" } else { "" })
+            }
+            None => l.to_owned(),
+        })
+        .collect()
 }
 fn note_name(name: &str) -> String {
     let name = name.trim();
@@ -331,8 +461,15 @@ fn wiki_to_md(text: &str) -> String {
         match after.find("]]") {
             Some(j) if !after[..j].contains('\n') && !after[..j].trim().is_empty() => {
                 let inner = &after[..j];
-                let (target, label) = inner.split_once('|').unwrap_or((inner, leaf(inner.trim())));
-                out.push_str(&format!("[{}](<emerald:{}>)", label.trim(), stem(target.trim())));
+                let target = inner.split('|').next().unwrap_or(inner).trim();
+                let label = match inner.split_once('|') {
+                    Some((_, l)) => l.trim().to_owned(),
+                    None => match split_target(target) {
+                        (Some(n), a) => target_label(&n, a.as_deref()),
+                        (None, a) => a.unwrap_or_default(),
+                    },
+                };
+                out.push_str(&format!("[{label}](<emerald:{target}>)"));
                 rest = &after[j + 2..];
             }
             _ => {
@@ -489,10 +626,33 @@ mod tests {
         assert_eq!(unique_links("[[A]] [[B|bee]] [[A]] [[ ]]"), vec!["A.md", "B.md"]);
     }
     #[test]
+    fn links_point_into_notes() {
+        assert_eq!(split_target("Plan#Goals"), (Some("Plan.md".into()), Some("Goals".into())));
+        assert_eq!(split_target("#^ab12"), (None, Some("^ab12".into())));
+        assert_eq!(split_target("Plan#"), (Some("Plan.md".into()), None));
+        assert_eq!(unique_links("[[A#x]] [[A]] [[#y]] [[B#^z|bee]]"), vec!["A.md", "B.md"]);
+        assert_eq!(unique_raw_links("[[A#x]] [[A]] [[A#x|again]]"), vec!["A#x", "A"]);
+        let text = "# Intro\nHello World\n\n## Goals\nShip it ^k3x9qa\nmore\n# Next\nend";
+        assert_eq!(find_anchor(text, "goals"), Some((21, 29)));
+        assert_eq!(find_anchor(text, "^k3x9qa"), Some((30, 37)));
+        assert_eq!(find_anchor(text, "hello world"), Some((8, 19)));
+        assert_eq!(find_anchor(text, "missing"), None);
+        assert_eq!(anchor_excerpt(text, "Goals").as_deref(), Some("## Goals\nShip it ^k3x9qa\nmore"));
+        assert_eq!(anchor_excerpt(text, "^k3x9qa").as_deref(), Some("## Goals\nShip it ^k3x9qa\nmore"));
+        assert_eq!(anchor_excerpt(text, "World").as_deref(), Some("# Intro\nHello World"));
+        assert_eq!(strip_block_ids("a ^x1\nb\n"), "a\nb\n");
+        assert_eq!(block_id("^x1"), None);
+        assert_eq!(find_anchor("é Wörter hier", "wörter"), Some((2, 8)));
+        assert_eq!(link_at("x [[A#b|c]] y\n[[Z]]", 4).as_deref(), Some("A#b"));
+        assert_eq!(link_at("x [[A]] y", 9), None);
+        assert_eq!(link_at("x\n[[Zé]]", 4).as_deref(), Some("Zé"));
+    }
+    #[test]
     fn wiki_links_become_markdown() {
         assert_eq!(wiki_to_md("see [[Work/Plan]]."), "see [Plan](<emerald:Work/Plan>).");
         assert_eq!(wiki_to_md("[[A|the a]]"), "[the a](<emerald:A>)");
         assert_eq!(wiki_to_md("open [[ only"), "open [[ only");
+        assert_eq!(wiki_to_md("[[Plan#Goals]]"), "[Plan › Goals](<emerald:Plan#Goals>)");
     }
     #[test]
     fn names_split_into_parts() {
@@ -560,12 +720,64 @@ struct Prefs {
     #[serde(default)]
     skip_version: Option<String>,
 }
+/// How the file tree and search results are ordered.
+#[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Clone, Copy)]
+enum SortMode {
+    #[default]
+    NameAsc,
+    NameDesc,
+    EditedNew,
+    EditedOld,
+    CreatedNew,
+    CreatedOld,
+}
+impl SortMode {
+    const ALL: [SortMode; 6] = [Self::NameAsc, Self::NameDesc, Self::EditedNew, Self::EditedOld, Self::CreatedNew, Self::CreatedOld];
+    fn label(self) -> &'static str {
+        match self {
+            Self::NameAsc => "Name (A–Z)",
+            Self::NameDesc => "Name (Z–A)",
+            Self::EditedNew => "Last edited (newest first)",
+            Self::EditedOld => "Last edited (oldest first)",
+            Self::CreatedNew => "Created (newest first)",
+            Self::CreatedOld => "Created (oldest first)",
+        }
+    }
+    /// Sort key for a note: its time for the time-based orders, `None` for names.
+    fn time(self, t: &Times) -> Option<SystemTime> {
+        match self {
+            Self::NameAsc | Self::NameDesc => None,
+            Self::EditedNew | Self::EditedOld => Some(t.0),
+            Self::CreatedNew | Self::CreatedOld => Some(t.1),
+        }
+    }
+    /// Put `items` (name, time) in this order. Folders pass their newest note's time.
+    fn arrange<T>(self, items: &mut [(T, Option<SystemTime>)]) {
+        match self {
+            Self::NameAsc => {}
+            Self::NameDesc => items.reverse(),
+            Self::EditedNew | Self::CreatedNew => items.sort_by_key(|i| std::cmp::Reverse(i.1)),
+            Self::EditedOld | Self::CreatedOld => items.sort_by_key(|i| i.1),
+        }
+    }
+}
+/// A note's (last modified, created) times. Where the file system doesn't record a
+/// creation time, the modification time stands in for it.
+type Times = (SystemTime, SystemTime);
+fn file_times(p: &Path) -> Option<Times> {
+    let m = fs::metadata(p).ok()?;
+    let modified = m.modified().ok()?;
+    Some((modified, m.created().unwrap_or(modified)))
+}
 #[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Clone)]
 struct Session {
     tabs: Vec<String>,
     active: String,
     sidebar: bool,
+    /// Read by older versions; `sort` replaces it.
     sort_desc: bool,
+    #[serde(default)]
+    sort: SortMode,
     hide_links: bool,
     /// Folders the user collapsed in the file tree, as `Projects/2026/`. New folders start open.
     #[serde(default)]
@@ -674,6 +886,14 @@ enum SyncState {
     Error(String),
 }
 
+/// The side preview of a linked note.
+#[derive(Clone)]
+struct Peek {
+    note: String,
+    anchor: Option<String>,
+    /// Earlier previews, for the back button.
+    back: Vec<(String, Option<String>)>,
+}
 #[derive(Default)]
 struct Document {
     name: String,
@@ -685,6 +905,10 @@ struct Document {
 /// Things the file tree's menus ask the app to do.
 enum Act {
     Open(String),
+    /// Show a note in the side preview, at the part after `#` if given.
+    Peek(String, Option<String>),
+    /// Open a note in the editor and select the part after `#` if given.
+    Jump(String, Option<String>),
     Rename(String),
     Move(String),
     Duplicate(String),
@@ -714,21 +938,27 @@ impl Tree {
             out.insert(full);
         }
     }
-    fn show(&self, ui: &mut egui::Ui, path: &str, cur: &str, act: &mut Option<Act>, desc: bool, closed: &mut std::collections::BTreeSet<String>) {
-        let mut dirs: Vec<_> = self.dirs.iter().collect();
-        let mut files: Vec<_> = self.files.iter().collect();
-        if desc {
-            dirs.reverse();
-            files.reverse();
-        }
-        for (d, t) in dirs {
+    /// The newest (or, for the oldest-first orders, still the newest) time among the
+    /// folder's notes, so a folder sorts by its most recent activity.
+    fn newest(&self, sort: SortMode, times: &BTreeMap<String, Times>) -> Option<SystemTime> {
+        let files = self.files.iter().filter_map(|(f, _)| times.get(f).and_then(|t| sort.time(t)));
+        let dirs = self.dirs.values().filter_map(|d| d.newest(sort, times));
+        files.chain(dirs).max()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn show(&self, ui: &mut egui::Ui, path: &str, cur: &str, act: &mut Option<Act>, sort: SortMode, times: &BTreeMap<String, Times>, closed: &mut std::collections::BTreeSet<String>) {
+        let mut dirs: Vec<_> = self.dirs.iter().map(|d| (d, d.1.newest(sort, times))).collect();
+        let mut files: Vec<_> = self.files.iter().map(|f| (f, times.get(&f.0).and_then(|t| sort.time(t)).or(Some(SystemTime::now())))).collect();
+        sort.arrange(&mut dirs);
+        sort.arrange(&mut files);
+        for ((d, t), _) in dirs {
             let full = format!("{path}{d}/");
             // The open state lives in the session, so it survives a restart.
             let open = !closed.contains(&full);
             let r = egui::CollapsingHeader::new(d)
                 .id_salt(&full)
                 .open(Some(open))
-                .show(ui, |ui| t.show(ui, &full, cur, act, desc, closed));
+                .show(ui, |ui| t.show(ui, &full, cur, act, sort, times, closed));
             if r.header_response.clicked() {
                 if open {
                     closed.insert(full.clone());
@@ -751,7 +981,7 @@ impl Tree {
                 }
             });
         }
-        for (full, name) in files {
+        for ((full, name), _) in files {
             let r = ui.selectable_label(full == cur, name);
             if r.clicked() {
                 *act = Some(Act::Open(full.clone()))
@@ -790,7 +1020,9 @@ struct Notebook {
     view: View,
     // sidebar
     sidebar: bool,
-    sort_desc: bool,
+    sort: SortMode,
+    /// Each note's modified and created times, for sorting.
+    times: BTreeMap<String, Times>,
     collapse: bool,
     /// Collapsed folders in the file tree (see `Session::closed`).
     closed: std::collections::BTreeSet<String>,
@@ -810,6 +1042,12 @@ struct Notebook {
     last_edit: Option<Instant>,
     pick: Option<(usize, usize, String)>,
     pick_sel: usize,
+    /// The editor's last selection, as a char range.
+    last_sel: Option<(usize, usize)>,
+    /// Select this part of the open note (the `#` part of a link) once it is shown.
+    jump: Option<String>,
+    peek: Option<Peek>,
+    peek_cache: CommonMarkCache,
     hide_links: bool,
     // status
     status: String,
@@ -905,7 +1143,8 @@ impl Notebook {
             tabs: Vec::new(),
             view: View::Edit,
             sidebar: true,
-            sort_desc: false,
+            sort: SortMode::NameAsc,
+            times: BTreeMap::new(),
             collapse: false,
             closed: Default::default(),
             query: String::new(),
@@ -922,6 +1161,10 @@ impl Notebook {
             last_edit: None,
             pick: None,
             pick_sel: 0,
+            last_sel: None,
+            jump: None,
+            peek: None,
+            peek_cache: Default::default(),
             hide_links: false,
             status: String::new(),
             status_err: false,
@@ -993,7 +1236,7 @@ impl Notebook {
         // Restore the previous session for this vault.
         if session != Session::default() {
             app.sidebar = session.sidebar;
-            app.sort_desc = session.sort_desc;
+            app.sort = if session.sort == SortMode::NameAsc && session.sort_desc { SortMode::NameDesc } else { session.sort };
             app.hide_links = session.hide_links;
             app.closed = session.closed.clone();
             app.tabs = session.tabs.iter().filter(|t| app.notes.contains_key(*t)).cloned().collect();
@@ -1011,7 +1254,8 @@ impl Notebook {
             tabs: self.tabs.clone(),
             active: self.doc.name.clone(),
             sidebar: self.sidebar,
-            sort_desc: self.sort_desc,
+            sort_desc: self.sort == SortMode::NameDesc,
+            sort: self.sort,
             hide_links: self.hide_links,
             closed: self.closed.clone(),
         }
@@ -1036,12 +1280,18 @@ impl Notebook {
         // rest of the vault, so it is skipped and reported once in the log.
         let scan = emerald::scan(&self.vault.root)?;
         let mut notes = BTreeMap::new();
+        let mut times = BTreeMap::new();
         for n in scan.files.keys().filter(|n| n.ends_with(".md")) {
-            if let Ok(b) = fs::read(target(&self.vault.root, n)?) {
+            let path = target(&self.vault.root, n)?;
+            if let Ok(b) = fs::read(&path) {
                 notes.insert(n.clone(), String::from_utf8_lossy(&b).into_owned());
+                if let Some(t) = file_times(&path) {
+                    times.insert(n.clone(), t);
+                }
             }
         }
         self.notes = notes;
+        self.times = times;
         self.files = scan.files;
         self.report_skipped(scan.problems);
         Ok(())
@@ -1406,6 +1656,9 @@ impl Notebook {
         if let Some(t) = self.notes.remove(&old) {
             self.notes.insert(to.clone(), t);
         }
+        if let Some(t) = self.times.remove(&old) {
+            self.times.insert(to.clone(), t);
+        }
         for t in &mut self.tabs {
             if *t == old {
                 *t = to.clone()
@@ -1433,7 +1686,11 @@ impl Notebook {
         if self.doc.name.is_empty() || (!self.doc.dirty && !self.doc.saved.is_empty()) || (self.doc.text.is_empty() && self.doc.saved.is_empty()) {
             return Ok(());
         }
-        atomic(&self.checked_path()?, self.doc.text.as_bytes())?;
+        let path = self.checked_path()?;
+        atomic(&path, self.doc.text.as_bytes())?;
+        if let Some(t) = file_times(&path) {
+            self.times.insert(self.doc.name.clone(), t);
+        }
         self.notes.insert(self.doc.name.clone(), self.doc.text.clone());
         self.doc.saved = digest(self.doc.text.as_bytes());
         self.files.insert(self.doc.name.clone(), self.doc.saved.clone());
@@ -1456,6 +1713,69 @@ impl Notebook {
             }
         }
         Ok(())
+    }
+    /// What clicking the link `raw`, written in note `from`, does: preview the note on the
+    /// side, or with `full` (Shift held) open it. Notes that don't exist yet open, so they
+    /// can be written, and links within the open note jump there.
+    fn link_act(&self, from: &str, raw: &str, full: bool) -> Act {
+        let (note, anchor) = split_target(raw);
+        let note = note.unwrap_or_else(|| from.to_owned());
+        let exists = self.notes.contains_key(&note) || note == self.doc.name;
+        if full || !exists || (note == self.doc.name && from == self.doc.name) {
+            Act::Jump(note, anchor)
+        } else {
+            Act::Peek(note, anchor)
+        }
+    }
+    fn peek_at(&mut self, note: String, anchor: Option<String>) {
+        let back = match self.peek.take() {
+            Some(p) if p.note != note || p.anchor != anchor => {
+                let mut b = p.back;
+                b.push((p.note, p.anchor));
+                b
+            }
+            Some(p) => p.back,
+            None => Vec::new(),
+        };
+        self.peek = Some(Peek { note, anchor, back });
+    }
+    /// Copy a link to the selected words, or to the line at the cursor. A plain line gets a
+    /// block ID (` ^k3x9qa`) at its end so the link keeps working when the text moves.
+    fn copy_anchor_link(&mut self, ctx: &egui::Context, sel: (usize, usize), whole_line: bool) {
+        let note = stem(&self.doc.name).to_owned();
+        let chars: Vec<char> = self.doc.text.chars().collect();
+        let (a, b) = (sel.0.min(chars.len()), sel.1.min(chars.len()));
+        let picked: String = chars[a..b].iter().collect();
+        let picked = picked.trim();
+        if !whole_line && !picked.is_empty() && !picked.contains(['\n', '[', ']', '|', '#', '^']) && picked.chars().count() <= 120 {
+            ctx.copy_text(format!("[[{note}#{picked}]]"));
+            self.say("Copied a link to the selected text");
+            return;
+        }
+        let start = chars[..a].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+        let end = chars[start..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| start + i);
+        let line: String = chars[start..end].iter().collect();
+        if line.trim().is_empty() {
+            self.fail("Put the cursor on a line with text to link to it.");
+            return;
+        }
+        let anchor = if let Some((_, h)) = heading(&line).filter(|(_, h)| !h.contains(['[', ']', '|', '#', '^'])) {
+            h.to_owned()
+        } else if let Some(id) = block_id(&line) {
+            format!("^{id}")
+        } else {
+            let id = new_block_id();
+            let tail = line.trim_end().chars().count();
+            let mut text: String = chars[..start + tail].iter().collect();
+            text.push_str(&format!(" ^{id}"));
+            text.extend(chars[start + tail..].iter());
+            self.doc.text = text;
+            self.doc.dirty = true;
+            self.last_edit = Some(Instant::now());
+            format!("^{id}")
+        };
+        ctx.copy_text(format!("[[{note}#{anchor}]]"));
+        self.say("Copied a link to this line. Paste it into any note.");
     }
     fn backlinks_of(&self, name: &str) -> Vec<String> {
         self.notes
@@ -1622,7 +1942,8 @@ impl Notebook {
         reread
     }
     // ------------------------------------------------------------ graph
-    fn graph(&mut self, ui: &mut egui::Ui) -> Option<String> {
+    /// Draws the graph; returns a clicked note, and whether to open it rather than preview it.
+    fn graph(&mut self, ui: &mut egui::Ui) -> Option<(String, bool)> {
         let p = pal();
         let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let r = response.rect;
@@ -1735,6 +2056,9 @@ impl Notebook {
             if *k == self.doc.name {
                 painter.circle_stroke(pos, 10. * z.sqrt(), (1.5_f32, p.text));
             }
+            if self.peek.as_ref().is_some_and(|pk| pk.note == *k) {
+                painter.circle_stroke(pos, 12. * z.sqrt(), (2.0_f32, p.accent));
+            }
             if self.glabels || lit {
                 let mut label = leaf(k).to_owned();
                 if label.chars().count() > 24 {
@@ -1745,8 +2069,11 @@ impl Notebook {
         }
         if let Some(h) = &hit {
             response.clone().on_hover_text(stem(h));
+            if response.double_clicked() || (response.clicked() && ui.input(|i| i.modifiers.shift)) {
+                return Some((h.clone(), true));
+            }
             if response.clicked() {
-                return Some(h.clone());
+                return Some((h.clone(), false));
             }
         }
         None
@@ -1874,6 +2201,14 @@ impl eframe::App for Notebook {
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::S),
             )
         });
+        let k_link = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L));
+        if k_link && !self.doc.name.is_empty() && self.view == View::Edit {
+            let sel = self.last_sel.unwrap_or((0, 0));
+            self.copy_anchor_link(ctx, sel, false);
+        }
+        if self.peek.is_some() && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.peek = None;
+        }
         let (zin, zout, zreset) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::Equals) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Plus),
@@ -2015,9 +2350,20 @@ impl eframe::App for Notebook {
                             if ib(ui, "collapse", "Collapse all folders", false).clicked() {
                                 self.collapse = true
                             }
-                            if ib(ui, "sort", if self.sort_desc { "Sorted Z–A (click for A–Z)" } else { "Sorted A–Z (click for Z–A)" }, self.sort_desc).clicked() {
-                                self.sort_desc = !self.sort_desc
+                            let sort_id = ui.make_persistent_id("sort-menu");
+                            let r = ib(ui, "sort", &format!("Sort: {}", self.sort.label()), self.sort != SortMode::NameAsc);
+                            if r.clicked() {
+                                ui.memory_mut(|m| m.toggle_popup(sort_id));
                             }
+                            egui::popup_below_widget(ui, sort_id, &r, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                                ui.set_min_width(210.);
+                                ui.label(muted("Sort notes by"));
+                                for m in SortMode::ALL {
+                                    if ui.selectable_label(self.sort == m, m.label()).clicked() {
+                                        self.sort = m;
+                                    }
+                                }
+                            });
                             if ib(ui, "folder", "New folder", self.new_folder.is_some()).clicked() {
                                 self.new_folder = Some(String::new());
                                 self.folder_err = None;
@@ -2084,11 +2430,13 @@ impl eframe::App for Notebook {
                                 // Forget folders that no longer exist.
                                 self.closed.retain(|f| all.contains(f));
                             }
-                            tree.show(ui, "", &self.doc.name, &mut act, self.sort_desc, &mut self.closed);
+                            tree.show(ui, "", &self.doc.name, &mut act, self.sort, &self.times, &mut self.closed);
                             return;
                         }
                         let mut hits = 0;
-                        for (n, t) in &self.notes {
+                        let mut ordered: Vec<_> = self.notes.iter().map(|e| (e, self.times.get(e.0).and_then(|t| self.sort.time(t)))).collect();
+                        self.sort.arrange(&mut ordered);
+                        for ((n, t), _) in ordered {
                             let title_hit = n.to_lowercase().contains(&q);
                             let line = t.lines().find(|l| l.to_lowercase().contains(&q));
                             if !title_hit && line.is_none() {
@@ -2154,7 +2502,92 @@ impl eframe::App for Notebook {
 
         // ---------------- linked-from panel
         let backlinks = if self.doc.name.is_empty() { Vec::new() } else { self.backlinks_of(&self.doc.name) };
-        if !self.doc.name.is_empty() && !self.hide_links && self.view != View::Graph {
+        if let Some(pk) = self.peek.clone() {
+            let shift = ctx.input(|i| i.modifiers.shift);
+            egui::SidePanel::right("peek")
+                .default_width(380.)
+                .width_range(260.0..=720.)
+                .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(14, 10)))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if !pk.back.is_empty() && ib(ui, "back", "Back", false).clicked() {
+                            if let Some(pk) = self.peek.as_mut() {
+                                if let Some((n, a)) = pk.back.pop() {
+                                    pk.note = n;
+                                    pk.anchor = a;
+                                }
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ib(ui, "close", "Close preview (Esc)", false).clicked() {
+                                self.peek = None;
+                            }
+                            if primary(ui, "Open").on_hover_text("Open in the editor. Shift+click a link to open it directly.").clicked() {
+                                act = Some(Act::Jump(pk.note.clone(), pk.anchor.clone()));
+                            }
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(leaf(&pk.note)).size(17.).family(egui::FontFamily::Name("bold".into())).color(p.text)).on_hover_text(stem(&pk.note));
+                            });
+                        });
+                    });
+                    let f = folder_of(&pk.note);
+                    if !f.is_empty() {
+                        ui.label(egui::RichText::new(f.trim_end_matches('/').replace('/', " › ")).small().color(p.muted));
+                    }
+                    ui.separator();
+                    let text = if pk.note == self.doc.name { Some(self.doc.text.clone()) } else { self.notes.get(&pk.note).cloned() };
+                    let Some(text) = text else {
+                        ui.add_space(8.);
+                        ui.label(muted(format!("\"{}\" doesn't exist yet.", leaf(&pk.note))));
+                        if ui.button("Create it").clicked() {
+                            act = Some(Act::Jump(pk.note.clone(), None));
+                        }
+                        return;
+                    };
+                    let targets = unique_raw_links(&text);
+                    for t in &targets {
+                        self.peek_cache.add_link_hook(format!("emerald:{t}"));
+                    }
+                    egui::ScrollArea::vertical().id_salt(("peek", &pk.note)).auto_shrink([false, false]).show(ui, |ui| {
+                        if let Some(a) = &pk.anchor {
+                            match anchor_excerpt(&text, a) {
+                                Some(ex) => {
+                                    egui::Frame::new()
+                                        .fill(p.bg)
+                                        .stroke(egui::Stroke::new(1.0_f32, p.accent))
+                                        .corner_radius(8)
+                                        .inner_margin(egui::Margin::symmetric(12, 8))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.label(egui::RichText::new("Linked passage").small().color(p.accent));
+                                            ui.push_id("peek-excerpt", |ui| {
+                                                CommonMarkViewer::new().show(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&ex)));
+                                            });
+                                        });
+                                    ui.add_space(10.);
+                                    ui.label(egui::RichText::new("Whole note").small().color(p.muted));
+                                }
+                                None => {
+                                    ui.label(egui::RichText::new(format!("Couldn't find \"{a}\" in this note.")).small().color(p.amber));
+                                }
+                            }
+                        }
+                        ui.push_id("peek-note", |ui| {
+                            CommonMarkViewer::new().show(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&text)));
+                        });
+                    });
+                    for t in targets {
+                        if self.peek_cache.get_link_hook(&format!("emerald:{t}")) == Some(true) {
+                            act = Some(match self.link_act(&pk.note, &t, shift) {
+                                // Inside the preview, a link to the open note previews it too.
+                                Act::Jump(n, a) if !shift && n == self.doc.name && pk.note != self.doc.name => Act::Peek(n, a),
+                                other => other,
+                            });
+                        }
+                    }
+                });
+        } else if !self.doc.name.is_empty() && !self.hide_links && self.view != View::Graph {
             egui::SidePanel::right("backlinks")
                 .default_width(210.)
                 .width_range(160.0..=360.)
@@ -2174,10 +2607,13 @@ impl eframe::App for Notebook {
                         ui.label(muted("No other notes link here yet."));
                         ui.label(egui::RichText::new(format!("Type [[{}]] in another note to link it.", leaf(&self.doc.name))).small().color(p.muted));
                     }
+                    let shift = ui.input(|i| i.modifiers.shift);
                     for n in &backlinks {
                         ui.horizontal(|ui| {
-                            if ui.link(leaf(n)).on_hover_text(stem(n)).clicked() {
-                                act = Some(Act::Open(n.clone()))
+                            if ui.link(leaf(n)).on_hover_text(format!("{}\nClick to preview, Shift+click to open", stem(n))).clicked() {
+                                // Point the preview at the line that links here.
+                                let at = Some(format!("[[{}", stem(&self.doc.name)));
+                                act = Some(if shift { Act::Jump(n.clone(), at) } else { Act::Peek(n.clone(), at) });
                             }
                             let f = folder_of(n);
                             if !f.is_empty() {
@@ -2296,9 +2732,9 @@ impl eframe::App for Notebook {
                             }
                         });
                     });
-                    ui.label(muted("Click a note to open it. Drag to move, scroll to zoom."));
-                    if let Some(n) = self.graph(ui) {
-                        act = Some(Act::Open(n))
+                    ui.label(muted("Click a note to preview it. Shift+click or double-click opens it. Drag to move, scroll to zoom."));
+                    if let Some((n, full)) = self.graph(ui) {
+                        act = Some(if full { Act::Jump(n, None) } else { Act::Peek(n, None) })
                     }
                     return;
                 }
@@ -2482,16 +2918,20 @@ impl eframe::App for Notebook {
                     });
                 });
                 // Outgoing links, by note name, once each.
-                let outgoing = unique_links(&self.doc.text);
+                let outgoing = unique_raw_links(&self.doc.text);
                 if !outgoing.is_empty() {
+                    let shift = ui.input(|i| i.modifiers.shift);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(muted("Links:"));
-                        for n in outgoing {
-                            let exists = self.notes.contains_key(&n);
-                            let text = if exists { egui::RichText::new(leaf(&n)) } else { egui::RichText::new(format!("{} (new)", leaf(&n))).color(p.muted) };
-                            let tip = if exists { stem(&n).to_owned() } else { format!("{} doesn't exist yet. Click to create it.", stem(&n)) };
+                        for raw in outgoing {
+                            let (note, anchor) = split_target(&raw);
+                            let n = note.unwrap_or_else(|| self.doc.name.clone());
+                            let exists = self.notes.contains_key(&n) || n == self.doc.name;
+                            let label = target_label(&n, anchor.as_deref());
+                            let text = if exists { egui::RichText::new(label) } else { egui::RichText::new(format!("{label} (new)")).color(p.muted) };
+                            let tip = if exists { format!("{}\nClick to preview, Shift+click to open", stem(&n)) } else { format!("{} doesn't exist yet. Click to create it.", stem(&n)) };
                             if ui.link(text).on_hover_text(tip).clicked() {
-                                act = Some(Act::Open(n))
+                                act = Some(self.link_act(&self.doc.name, &raw, shift))
                             }
                         }
                     });
@@ -2499,18 +2939,20 @@ impl eframe::App for Notebook {
                 ui.add_space(4.);
                 egui::ScrollArea::vertical().id_salt("document").show(ui, |ui| {
                     if self.view == View::Edit {
-                        self.editor(ui);
+                        if let Some(a) = self.editor(ui) {
+                            act = Some(a);
+                        }
                     } else {
-                        let md = wiki_to_md(&self.doc.text);
-                        let targets = unique_links(&self.doc.text);
-                        for n in &targets {
-                            self.cache.add_link_hook(format!("emerald:{}", stem(n)));
+                        let md = wiki_to_md(&strip_block_ids(&self.doc.text));
+                        let targets = unique_raw_links(&self.doc.text);
+                        for t in &targets {
+                            self.cache.add_link_hook(format!("emerald:{t}"));
                         }
                         CommonMarkViewer::new().show(ui, &mut self.cache, &md);
-                        for n in targets {
-                            let hook = format!("emerald:{}", stem(&n));
-                            if self.cache.get_link_hook(&hook) == Some(true) {
-                                act = Some(Act::Open(n));
+                        let shift = ui.input(|i| i.modifiers.shift);
+                        for t in targets {
+                            if self.cache.get_link_hook(&format!("emerald:{t}")) == Some(true) {
+                                act = Some(self.link_act(&self.doc.name, &t, shift));
                             }
                         }
                     }
@@ -2529,6 +2971,20 @@ impl eframe::App for Notebook {
         if let Some(a) = act {
             let r = match a {
                 Act::Open(n) => self.open(n),
+                Act::Peek(n, a) => {
+                    self.peek_at(n, a);
+                    Ok(())
+                }
+                Act::Jump(n, a) => {
+                    let opened = if n == self.doc.name { Ok(()) } else { self.open(n) };
+                    opened.map(|_| {
+                        if a.is_some() {
+                            self.view = View::Edit;
+                        }
+                        self.jump = a;
+                        self.peek = None;
+                    })
+                }
                 Act::Rename(n) => self.open(n).map(|_| {
                     self.focus_title = true;
                     self.select_title = true;
@@ -2589,11 +3045,23 @@ impl eframe::App for Notebook {
 }
 
 impl Notebook {
-    fn editor(&mut self, ui: &mut egui::Ui) {
+    /// The note editor. Returns what a Ctrl+click on a link asks for.
+    fn editor(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let p = pal();
         let eid = ui.make_persistent_id("doceditor");
+        let mut ret = None;
+        let (cur_name, cur_text) = (self.doc.name.clone(), self.doc.text.clone());
         let matches_for = |pick: &Option<(usize, usize, String)>, notes: &BTreeMap<String, String>| -> Vec<String> {
             match pick {
+                // After `#`, suggest that note's headings.
+                Some((_, _, q)) if q.contains('#') => {
+                    let (n, h) = q.split_once('#').unwrap_or((q, ""));
+                    let text = if n.trim().is_empty() { Some(&cur_text) } else { notes.get(&note_name(n)).or((note_name(n) == cur_name).then_some(&cur_text)) };
+                    let Some(text) = text else { return Vec::new() };
+                    let mut m: Vec<(i32, String)> = text.lines().filter_map(heading).filter_map(|(_, t)| fuzzy(t, h).map(|s| (s, format!("{n}#{t}")))).collect();
+                    m.sort_by(|a, b| b.0.cmp(&a.0));
+                    m.into_iter().take(6).map(|x| x.1).collect()
+                }
                 Some((_, _, q)) => {
                     let mut m: Vec<(i32, String)> = notes.keys().filter_map(|n| fuzzy(stem(n), q).map(|s| (s, n.clone()))).collect();
                     m.sort_by(|a, b| b.0.cmp(&a.0));
@@ -2603,6 +3071,20 @@ impl Notebook {
             }
         };
         let matches = matches_for(&self.pick, &self.notes);
+        // Select the linked part of the note, and scroll it into view below.
+        let mut jumped = None;
+        if let Some(a) = self.jump.take() {
+            match find_anchor(&self.doc.text, &a) {
+                Some((s, e)) => {
+                    let mut st = egui::TextEdit::load_state(ui.ctx(), eid).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(s), egui::text::CCursor::new(e))));
+                    st.store(ui.ctx(), eid);
+                    self.focus_editor = true;
+                    jumped = Some(s);
+                }
+                None => self.fail(format!("Couldn't find \"{a}\" in {}", leaf(&self.doc.name))),
+            }
+        }
         let mut insert: Option<String> = None;
         if self.pick.is_some() && !matches.is_empty() {
             let (take, up, down, esc) = ui.input_mut(|i| {
@@ -2629,15 +3111,53 @@ impl Notebook {
         let out = egui::TextEdit::multiline(&mut self.doc.text)
             .id(eid)
             .frame(false)
-            .hint_text(muted("Start typing… type [[ to link another note"))
+            .hint_text(muted("Start typing… type [[ to link another note. Ctrl+click a link to preview it."))
             .desired_width(f32::INFINITY)
             .desired_rows(26)
             .show(ui);
         let r = out.response.clone();
         let cursor = out.cursor_range.map(|c| c.primary.ccursor.index);
+        if let Some(s) = jumped {
+            let at = out.galley.pos_from_cursor(&out.galley.from_ccursor(egui::text::CCursor::new(s)));
+            ui.scroll_to_rect(at.translate(out.galley_pos.to_vec2()), Some(egui::Align::Center));
+        }
+        if r.has_focus() {
+            if let Some(c) = out.cursor_range {
+                let (a, b) = (c.primary.ccursor.index, c.secondary.ccursor.index);
+                self.last_sel = Some((a.min(b), a.max(b)));
+            }
+        }
+        // Ctrl+click a link to preview it, Ctrl+Shift+click to open it.
+        let mods = ui.input(|i| i.modifiers);
+        if r.clicked() && mods.command {
+            if let Some(raw) = cursor.and_then(|c| link_at(&self.doc.text, c)) {
+                ret = Some(self.link_act(&self.doc.name, &raw, mods.shift));
+            }
+        }
+        let mut copy: Option<bool> = None;
+        r.context_menu(|ui| {
+            let sel = self.last_sel.filter(|(a, b)| a != b);
+            if sel.is_some() && ui.button("Copy link to selected text").on_hover_text("Ctrl+Shift+L").clicked() {
+                copy = Some(false);
+                ui.close_menu();
+            }
+            if ui.button("Copy link to this line").on_hover_text(if sel.is_none() { "Ctrl+Shift+L" } else { "" }).clicked() {
+                copy = Some(true);
+                ui.close_menu();
+            }
+            if ui.button("Copy link to this note").clicked() {
+                ui.ctx().copy_text(format!("[[{}]]", stem(&self.doc.name)));
+                ui.close_menu();
+            }
+        });
+        if let Some(line) = copy {
+            let sel = self.last_sel.unwrap_or((0, 0));
+            self.copy_anchor_link(ui.ctx(), sel, line);
+        }
         let before_pick = self.pick.clone();
         if r.has_focus() {
-            let now = cursor.and_then(|c| pick_at(&self.doc.text, c));
+            // Suggestions appear while typing a link, not when clicking into an existing one.
+            let now = cursor.and_then(|c| pick_at(&self.doc.text, c)).filter(|_| r.changed() || self.pick.is_some());
             if now.as_ref().map(|x| &x.2) != self.pick.as_ref().map(|x| &x.2) {
                 self.pick_sel = 0;
             }
@@ -2658,12 +3178,16 @@ impl Notebook {
                     ui.set_min_width(240.);
                     for (i, m) in matches.iter().enumerate() {
                         ui.horizontal(|ui| {
-                            if ui.selectable_label(i == self.pick_sel, leaf(m)).clicked() {
+                            // A heading reads as "Risks  in Plan"; a note as "Plan  Projects".
+                            let (main, side) = match m.split_once('#') {
+                                Some((n, h)) => (h.to_owned(), if n.is_empty() { "in this note".to_owned() } else { format!("in {}", leaf(n)) }),
+                                None => (leaf(m).to_owned(), folder_of(m).trim_end_matches('/').to_owned()),
+                            };
+                            if ui.selectable_label(i == self.pick_sel, main).clicked() {
                                 insert = Some(m.clone())
                             }
-                            let f = folder_of(m);
-                            if !f.is_empty() {
-                                ui.label(egui::RichText::new(f.trim_end_matches('/')).small().color(p.muted));
+                            if !side.is_empty() {
+                                ui.label(egui::RichText::new(side).small().color(p.muted));
                             }
                         });
                     }
@@ -2700,6 +3224,7 @@ impl Notebook {
             self.doc.dirty = true;
             self.last_edit = Some(Instant::now());
         }
+        ret
     }
 
     fn run_command(&mut self, ctx: &egui::Context, id: &str) -> Result<()> {
@@ -2747,6 +3272,10 @@ impl Notebook {
             "move" => self.move_win = Some((self.doc.name.clone(), folder_of(&self.doc.name).trim_end_matches('/').to_owned())),
             "delete" => self.confirm_delete = Some(self.doc.name.clone()),
             "preview" => self.view = if self.view == View::Preview { View::Edit } else { View::Preview },
+            "copy-link" => {
+                let sel = self.last_sel.unwrap_or((0, 0));
+                self.copy_anchor_link(ctx, sel, false);
+            }
             n => {
                 if let Some(n) = n.strip_prefix("note:") {
                     self.open(n.to_owned())?
@@ -2786,6 +3315,7 @@ impl Notebook {
             cmds.push(("Rename current note".into(), "", "rename"));
             cmds.push(("Move current note to folder…".into(), "", "move"));
             cmds.push(("Toggle preview".into(), "", "preview"));
+            cmds.push(("Copy link to the current line or selection".into(), "Ctrl+Shift+L", "copy-link"));
             cmds.push(("Delete current note".into(), "", "delete"));
         }
         let q = self.pal_query.trim().to_owned();
@@ -2936,7 +3466,10 @@ impl Notebook {
                             ("Ctrl+W", "Close tab"),
                             ("Ctrl+S", "Save and sync now (notes also save when you pause for 3 s)"),
                             ("Ctrl+= / − / 0", "Zoom in / out / reset"),
-                            ("[[", "Link another note"),
+                            ("[[", "Link another note; [[Note#Heading]] links to a part of it"),
+                            ("Ctrl+Shift+L", "Copy a link to the current line or selected text"),
+                            ("Click a link", "Preview the note on the side; Shift+click opens it"),
+                            ("Ctrl+click a link", "Preview a link while editing"),
                             ("Esc", "Close search, palette or rename"),
                         ] {
                             ui.label(egui::RichText::new(k).strong());
