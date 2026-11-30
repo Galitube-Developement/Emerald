@@ -5,6 +5,10 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use emerald::{atomic, digest, index, sync, target, update, Index, Vault};
 use notify::Watcher;
+#[path = "emerald/background.rs"]
+mod background;
+#[path = "emerald/login.rs"]
+mod login;
 use std::{
     collections::BTreeMap,
     fs,
@@ -34,7 +38,16 @@ struct Args {
     /// Open the log pane at start
     #[arg(long)]
     verbose: bool,
+    /// Keep the vaults syncing without a window (what closing the window leaves running)
+    #[arg(long)]
+    background: bool,
+    /// Started by the system at login: sync in the background if that is turned on,
+    /// otherwise open the window
+    #[arg(long, hide = true)]
+    login: bool,
 }
+/// Set when the window closes to install an update: nothing may keep running then.
+static NO_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 /// The vault made on first launch: Documents/Emerald.
 fn default_vault() -> PathBuf {
@@ -54,6 +67,13 @@ fn startup_vault() -> PathBuf {
 const VSYNC: bool = !cfg!(target_os = "linux");
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
+    if args.background || (args.login && background::wanted(&load_json(prefs_file()))) {
+        background::run();
+        return Ok(());
+    }
+    // Only one of the window and the background process syncs a vault at a time.
+    background::stop_running();
+    login::refresh();
     let verbose = args.verbose;
     let first_run = args.vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
     let path = args.vault.unwrap_or_else(startup_vault);
@@ -101,7 +121,11 @@ fn main() -> eframe::Result<()> {
             }
             Ok(Box::new(app))
         }),
-    )
+    )?;
+    if !NO_BACKGROUND.load(Ordering::Relaxed) && background::wanted(&load_json(prefs_file())) {
+        background::spawn();
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- theme
@@ -272,6 +296,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "theme" => ico!("theme"),
         "keys" => ico!("keys"),
         "info" => ico!("info"),
+        "system" => ico!("system"),
         "note" => ico!("note"),
         "cmd" => ico!("cmd"),
         _ => ico!("panel"),
@@ -1425,6 +1450,12 @@ struct Prefs {
     /// This computer serves vaults to the other devices while Emerald is open.
     #[serde(default)]
     host: Option<HostPrefs>,
+    /// Keep syncing (and serving) after the window closes, in a process without a window.
+    #[serde(default = "yes")]
+    background_sync: bool,
+}
+fn yes() -> bool {
+    true
 }
 /// Settings of the server built into the app ("This computer is the server").
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
@@ -1568,6 +1599,7 @@ enum Section {
     Sync,
     Appearance,
     Vaults,
+    System,
     Shortcuts,
     About,
 }
@@ -2249,6 +2281,7 @@ impl Notebook {
                             self.fail(e);
                         } else {
                             self.say("Installing the update…");
+                            NO_BACKGROUND.store(true, Ordering::Relaxed);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
@@ -4467,6 +4500,7 @@ impl Notebook {
             "vault-import" => self.start_setup(SetupKind::Import),
             "vault-server" => self.start_setup(SetupKind::Server),
             "vaults" => self.settings = Some(Section::Vaults),
+            "system" => self.settings = Some(Section::System),
             "trash" => self.trash = true,
             "tour" => self.tour = Some(0),
             "shortcuts" => self.settings = Some(Section::Shortcuts),
@@ -4511,6 +4545,7 @@ impl Notebook {
             ("Import a folder as a vault…".into(), "", "vault-import"),
             ("Open a vault from the server…".into(), "", "vault-server"),
             ("Manage vaults".into(), "", "vaults"),
+            ("System settings (background sync, start at login)".into(), "", "system"),
             ("Show trash".into(), "", "trash"),
             ("Show log".into(), "", "log"),
             ("Keyboard shortcuts".into(), "", "shortcuts"),
@@ -4724,6 +4759,7 @@ impl Notebook {
                         (Section::Sync, "sync", "Sync"),
                         (Section::Appearance, "theme", "Appearance"),
                         (Section::Vaults, "folder", "Vaults"),
+                        (Section::System, "system", "System"),
                         (Section::Shortcuts, "keys", "Shortcuts"),
                         (Section::About, "info", "About"),
                     ] {
@@ -4747,6 +4783,7 @@ impl Notebook {
                         Section::Sync => ("Sync", ""),
                         Section::Appearance => ("Appearance", "How Emerald and your notes look."),
                         Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
+                        Section::System => ("System", "How Emerald runs on this computer."),
                         Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
                         Section::About => ("About", "Version and updates."),
                     };
@@ -4810,6 +4847,7 @@ impl Notebook {
                                 });
                             }
                             Section::Vaults => self.vaults_section(ui),
+                            Section::System => self.system_section(ui, result),
                             Section::About => self.about_section(ui, ctx),
                             Section::Shortcuts => {
                                 for (k, d) in [
@@ -4857,6 +4895,49 @@ impl Notebook {
             self.secret.clear();
             self.edit_server = false;
         }
+    }
+
+    /// Settings › System: background sync and starting at login.
+    fn system_section(&mut self, ui: &mut egui::Ui, result: &mut Result<()>) {
+        let p = pal();
+        let (where_, how) = if cfg!(windows) {
+            ("in the notification area", "Right-click its icon to sync now or quit.")
+        } else if cfg!(target_os = "macos") {
+            ("without a window or Dock icon", "Opening Emerald again stops it.")
+        } else {
+            ("without a window", "Opening Emerald again stops it.")
+        };
+        setting(
+            ui,
+            "Sync in the background",
+            &format!("When you close the window, Emerald keeps your vaults in sync {where_}. {how}"),
+            |ui| {
+                if toggle(ui, &mut self.prefs.background_sync).changed() {
+                    save_json(prefs_file(), &self.prefs);
+                }
+            },
+        );
+        if self.prefs.background_sync && !background::wanted(&self.prefs) {
+            ui.label(egui::RichText::new("None of your vaults syncs with a server yet, so there is nothing to do in the background.").small().color(p.muted));
+            ui.add_space(6.);
+        }
+        if self.prefs.host.is_some() && self.prefs.background_sync {
+            ui.label(egui::RichText::new("This computer also keeps serving your other devices while the window is closed.").small().color(p.muted));
+            ui.add_space(6.);
+        }
+        let desc = if self.prefs.background_sync {
+            "Start Emerald when you log in to this computer. It starts syncing in the background, without opening a window."
+        } else {
+            "Open Emerald when you log in to this computer."
+        };
+        setting(ui, "Start at login", desc, |ui| {
+            let mut on = login::enabled();
+            if toggle(ui, &mut on).changed() {
+                if let Err(e) = login::set(on) {
+                    *result = Err(e);
+                }
+            }
+        });
     }
 
     /// "This computer is the server": serve vaults to the other devices on this network.

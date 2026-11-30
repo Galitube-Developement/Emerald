@@ -11,6 +11,9 @@ example `## 2.3.0`) in the commit that bumps the version.
 
 ## Unreleased
 
+- Background sync: after you close the window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window, and opening Emerald stops it. Turn it off in **Settings › System**.
+- Start at login, in **Settings › System**: Emerald starts with your computer and syncs in the background, or opens its window if background sync is off.
+
 ## 2.3.1
 
 - The preview leaves out YAML front matter at the top of a note.
