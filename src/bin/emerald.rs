@@ -187,7 +187,9 @@ fn fonts(ctx: &egui::Context) {
     fonts.families.insert(egui::FontFamily::Name("bold".into()), [vec!["inter-bold".to_owned()], fallback].concat());
     // Monospace stays egui's bundled code font, for code in the editor and preview.
     ctx.set_fonts(fonts);
-    ctx.style_mut(|s| {
+    // egui keeps a dark and a light style and picks one by the system theme. Both get these
+    // proportions, or a window that starts in light mode gets egui's defaults instead.
+    ctx.all_styles_mut(|s| {
         use egui::{FontFamily, FontId, TextStyle};
         // Compact, desktop-tool proportions.
         s.text_styles = [
@@ -244,7 +246,11 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
         x.corner_radius = r;
         x.fg_stroke.color = p.text;
     }
-    ctx.set_visuals(v);
+    // Use these colours whichever theme egui thinks is current, and tell it which one that
+    // is, so it doesn't switch to its own style (and the title bar matches).
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
+    ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
 }
 macro_rules! ico {
     ($n:literal) => {
@@ -276,6 +282,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "keys" => ico!("keys"),
         "info" => ico!("info"),
         "system" => ico!("system"),
+        "update" => ico!("update"),
         "note" => ico!("note"),
         "cmd" => ico!("cmd"),
         _ => ico!("panel"),
@@ -1414,6 +1421,9 @@ struct Prefs {
     /// The user turned off the automatic update check.
     #[serde(default)]
     no_update_check: bool,
+    /// Which releases are offered: stable only, or betas and nightly builds too.
+    #[serde(default)]
+    update_channel: update::Channel,
     /// A version the user chose to skip: it isn't offered again, a later one is.
     #[serde(default)]
     skip_version: Option<String>,
@@ -1586,6 +1596,7 @@ enum Section {
     Appearance,
     Vaults,
     System,
+    Updates,
     Shortcuts,
     About,
 }
@@ -2227,7 +2238,8 @@ impl Notebook {
     }
     // ------------------------------------------------------------ updates
     fn check_for_update(&mut self, ctx: &egui::Context, manual: bool) {
-        if self.update_check.is_some() {
+        // A check the user asks for replaces one that runs (perhaps on another channel).
+        if self.update_check.is_some() && !manual {
             return;
         }
         self.last_update_check = Some(Instant::now());
@@ -2235,8 +2247,9 @@ impl Notebook {
         let (tx, rx) = mpsc::channel();
         self.update_check = Some(rx);
         let ctx = ctx.clone();
+        let channel = self.prefs.update_channel;
         std::thread::spawn(move || {
-            let _ = tx.send(update::check());
+            let _ = tx.send(update::check(channel));
             shell::wake(&ctx);
         });
     }
@@ -2259,7 +2272,7 @@ impl Notebook {
                     Ok(None) => {
                         self.update = None;
                         if self.update_manual {
-                            self.say(format!("Emerald {} is up to date", env!("CARGO_PKG_VERSION")));
+                            self.say(format!("Emerald {} is up to date", update::VERSION));
                         }
                     }
                     Err(e) => {
@@ -2310,7 +2323,7 @@ impl Notebook {
         let downloading = self.update_job.is_some();
         let (_, close) = dialog(ctx, "update", "Update available", 440., !downloading, |ui| {
             ui.heading(format!("Emerald {} is available", rel.version));
-            ui.label(muted(format!("You have version {}.", env!("CARGO_PKG_VERSION"))));
+            ui.label(muted(format!("You have version {}.", update::VERSION)));
             ui.add_space(8.);
             ui.label(egui::RichText::new("What's new").strong().color(p.text));
             if rel.changes.is_empty() {
@@ -2382,9 +2395,49 @@ impl Notebook {
             self.update_prompt = false;
         }
     }
-    fn about_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn about_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(format!("Emerald {}", update::VERSION)).strong());
+        if self.prefs.update_channel != update::Channel::Stable {
+            ui.label(muted(format!("{} channel", self.prefs.update_channel.label())));
+        }
+        ui.add_space(6.);
+        ui.label(muted("Markdown notes in plain files, synced with your own server."));
+        ui.add_space(6.);
+        if ui.button("Updates…").clicked() {
+            self.settings = Some(Section::Updates);
+        }
+    }
+    /// Settings › Updates: the release channel and the update check.
+    fn updates_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = pal();
-        ui.label(egui::RichText::new(format!("Emerald {}", env!("CARGO_PKG_VERSION"))).strong());
+        setting(ui, "Update channel", self.prefs.update_channel.about(), |ui| {
+            let before = self.prefs.update_channel;
+            egui::ComboBox::from_id_salt("update-channel").selected_text(before.label()).width(110.).show_ui(ui, |ui| {
+                for c in update::Channel::ALL {
+                    ui.selectable_value(&mut self.prefs.update_channel, c, c.label()).on_hover_text(c.about());
+                }
+            });
+            if self.prefs.update_channel != before {
+                self.save_prefs();
+                // What was found on the old channel may not belong to the new one.
+                self.update = None;
+                self.update_prompt = false;
+                self.check_for_update(ctx, true);
+            }
+        });
+        if self.prefs.update_channel == update::Channel::Stable && update::VERSION.contains('-') {
+            ui.label(egui::RichText::new(format!("You have a {} version. Emerald stays on it until a stable release is newer.", update::VERSION)).small().color(p.muted));
+            ui.add_space(6.);
+        }
+        setting(ui, "Check automatically", "Ask GitHub for a newer version at start and twice a day. Nothing about you or your notes is sent.", |ui| {
+            let mut auto = !self.prefs.no_update_check;
+            if toggle(ui, &mut auto).changed() {
+                self.prefs.no_update_check = !auto;
+                self.save_prefs();
+            }
+        });
+        ui.add_space(8.);
+        ui.label(egui::RichText::new(format!("You have Emerald {}.", update::VERSION)).strong());
         match &self.update {
             Some(rel) => {
                 ui.horizontal(|ui| {
@@ -2399,12 +2452,7 @@ impl Notebook {
             }
             None => {}
         }
-        ui.add_space(6.);
-        let mut auto = !self.prefs.no_update_check;
-        if ui.checkbox(&mut auto, "Check for updates automatically").on_hover_text("Asks GitHub for the latest release at start and twice a day. Nothing about you or your notes is sent.").changed() {
-            self.prefs.no_update_check = !auto;
-            self.save_prefs();
-        }
+        ui.add_space(4.);
         ui.horizontal(|ui| {
             let checking = self.update_check.is_some();
             if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
@@ -4541,6 +4589,7 @@ impl Notebook {
             "vault-server" => self.start_setup(SetupKind::Server),
             "vaults" => self.settings = Some(Section::Vaults),
             "system" => self.settings = Some(Section::System),
+            "updates" => self.settings = Some(Section::Updates),
             "trash" => self.trash = true,
             "tour" => self.tour = Some(0),
             "shortcuts" => self.settings = Some(Section::Shortcuts),
@@ -4588,6 +4637,7 @@ impl Notebook {
             ("Open a vault from the server…".into(), "", "vault-server"),
             ("Manage vaults".into(), "", "vaults"),
             ("System settings (background sync, start at login)".into(), "", "system"),
+            ("Update settings (stable, beta or nightly)".into(), "", "updates"),
             ("Show trash".into(), "", "trash"),
             ("Show log".into(), "", "log"),
             ("Keyboard shortcuts".into(), "", "shortcuts"),
@@ -4802,6 +4852,7 @@ impl Notebook {
                         (Section::Appearance, "theme", "Appearance"),
                         (Section::Vaults, "folder", "Vaults"),
                         (Section::System, "system", "System"),
+                        (Section::Updates, "update", "Updates"),
                         (Section::Shortcuts, "keys", "Shortcuts"),
                         (Section::About, "info", "About"),
                     ] {
@@ -4826,8 +4877,9 @@ impl Notebook {
                         Section::Appearance => ("Appearance", "How Emerald and your notes look."),
                         Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
                         Section::System => ("System", "How Emerald runs on this computer."),
+                        Section::Updates => ("Updates", "Which versions Emerald offers you, and when it looks for them."),
                         Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
-                        Section::About => ("About", "Version and updates."),
+                        Section::About => ("About", "Version and where to learn more."),
                     };
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -4890,7 +4942,8 @@ impl Notebook {
                             }
                             Section::Vaults => self.vaults_section(ui),
                             Section::System => self.system_section(ui, result),
-                            Section::About => self.about_section(ui, ctx),
+                            Section::Updates => self.updates_section(ui, ctx),
+                            Section::About => self.about_section(ui),
                             Section::Shortcuts => {
                                 for (k, d) in [
                                     ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),

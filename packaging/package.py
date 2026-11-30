@@ -10,7 +10,19 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 dist = root / "dist"
 dist.mkdir(exist_ok=True)
-version = "2.3.1"
+
+def cargo_version():
+    for line in (root / "Cargo.toml").read_text().splitlines():
+        if line.startswith("version"):
+            return line.split('"')[1]
+    raise RuntimeError("no version in Cargo.toml")
+
+# Betas and nightly builds set EMERALD_VERSION, such as 2.4.1-nightly.57.
+version = os.environ.get("EMERALD_VERSION") or cargo_version()
+# Installers that only take numbers get the release it leads up to; Debian sorts "~" before
+# the release, so 2.4.1~nightly.57 comes before 2.4.1.
+msi_version = version.split("-")[0]  # also for macOS bundle and package versions
+deb_version = version.replace("-", "~", 1)
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -35,7 +47,7 @@ def package(binary, stage):
         meta = stage / "DEBIAN"
         meta.mkdir()
         arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
-        (meta / "control").write_text(f"Package: {binary}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Galitube Productions\nDescription: {title} Markdown vault\n")
+        (meta / "control").write_text(f"Package: {binary}\nVersion: {deb_version}\nArchitecture: {arch}\nMaintainer: Galitube Productions\nDescription: {title} Markdown vault\n")
         stage.chmod(0o755)
         for item in stage.rglob("*"):
             item.chmod(0o755 if item.is_dir() or item == dest / binary else 0o644)
@@ -56,19 +68,19 @@ def package(binary, stage):
                     shutil.copy2(root / f"assets/emerald-{size*2}.png", iconset / f"icon_{size}x{size}@2x.png")
             run("iconutil", "-c", "icns", iconset, "-o", app / "Resources/AppIcon.icns")
             shutil.rmtree(iconset)
-            (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary, CFBundleIdentifier="dev.emerald.vault", CFBundlePackageType="APPL", CFBundleName=title, CFBundleVersion=version, CFBundleIconFile="AppIcon.icns")))
+            (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary, CFBundleIdentifier="dev.emerald.vault", CFBundlePackageType="APPL", CFBundleName=title, CFBundleVersion=msi_version, CFBundleIconFile="AppIcon.icns")))
             os.symlink("/Applications", stage / "Applications")
         else:
             dest = stage / "payload/usr/local/bin"
             dest.mkdir(parents=True)
             shutil.copy2(source, dest)
-            run("pkgbuild", "--root", stage / "payload", "--identifier", "dev.emerald.server", "--version", version, stage / "Emerald Server.pkg")
+            run("pkgbuild", "--root", stage / "payload", "--identifier", "dev.emerald.server", "--version", msi_version, stage / "Emerald Server.pkg")
             shutil.rmtree(stage / "payload")
         run("hdiutil", "create", "-ov", "-volname", title, "-srcfolder", stage, dist / f"{binary}-{platform.machine().replace('aarch64','arm64')}.dmg")
     elif system == "Windows":
         upgrade = uuid.uuid5(uuid.NAMESPACE_DNS, binary+".dev.emerald")
         shortcut = ('<Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Emerald" Advertise="yes" Icon="EmeraldIcon.ico" IconIndex="0"/>' if client else '')
-        xml = f'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"><Package Name="{title}" Manufacturer="Galitube Productions" Version="{version}" UpgradeCode="{upgrade}" Scope="perMachine"><MajorUpgrade DowngradeErrorMessage="A newer version is installed."/><MediaTemplate EmbedCab="yes"/><StandardDirectory Id="ProgramMenuFolder"/><Icon Id="EmeraldIcon.ico" SourceFile="{root / "assets/emerald.ico"}"/><Property Id="ARPPRODUCTICON" Value="EmeraldIcon.ico"/><StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALL" Name="{title}"><Component Id="App" Guid="*"><File Source="{source}" KeyPath="yes">{shortcut}</File></Component></Directory></StandardDirectory><Feature Id="Main"><ComponentRef Id="App"/></Feature></Package></Wix>'''
+        xml = f'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"><Package Name="{title}" Manufacturer="Galitube Productions" Version="{msi_version}" UpgradeCode="{upgrade}" Scope="perMachine"><MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version is installed."/><MediaTemplate EmbedCab="yes"/><StandardDirectory Id="ProgramMenuFolder"/><Icon Id="EmeraldIcon.ico" SourceFile="{root / "assets/emerald.ico"}"/><Property Id="ARPPRODUCTICON" Value="EmeraldIcon.ico"/><StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALL" Name="{title}"><Component Id="App" Guid="*"><File Source="{source}" KeyPath="yes">{shortcut}</File></Component></Directory></StandardDirectory><Feature Id="Main"><ComponentRef Id="App"/></Feature></Package></Wix>'''
         manifest = stage / "installer.wxs"
         manifest.write_text(xml)
         run("wix", "build", "-arch", "x64", manifest, "-o", dist / f"{binary}.msi")

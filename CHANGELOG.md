@@ -9,7 +9,15 @@ Write for people who use Emerald: one line per change, starting with what they w
 Collect changes under `## Unreleased` and rename that heading to the new version (for
 example `## 2.3.0`) in the commit that bumps the version.
 
+Pre-releases need no version bump. Every push to `premade` publishes a nightly build for the
+Nightly channel (the next version with `-nightly.<run>`; the five newest are kept). To
+publish a beta, push a tag such as `v2.4.0-beta.1`. Both take their notes from the version's
+section if there is one, else from `## Unreleased`.
+
 ## Unreleased
+
+- Update channels, in the new **Settings › Updates**: stay on **Stable**, or try new features early on **Beta** or **Nightly** (a build of the latest changes).
+- Emerald looks the same in light and dark mode on Windows: a window that started in light mode used to lose Emerald's spacing and text sizes.
 
 - Background sync: after you close the last window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window until you open Emerald again. Turn it off in **Settings › System**.
 - Several windows in one Emerald: **Ctrl+Shift+N** opens another window on the same vault, and **Open a vault in a new window…** opens any vault beside the one you have. Opening a note that another window already shows brings that window forward instead of opening the note twice.
