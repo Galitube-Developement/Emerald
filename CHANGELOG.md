@@ -16,6 +16,7 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- Switching the update channel offers that channel's newest version, even an older one: going back from Beta or Nightly to Stable can install the stable version again. Emerald warns first that this reinstalls it and that newer features won't be there.
 - Emerald looks the same in light and dark mode on Windows: a window that started in light mode used to lose Emerald's spacing and text sizes.
 - Background sync: after you close the last window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window until you open Emerald again. Turn it off in **Settings › System**.
 - Several windows in one Emerald: **Ctrl+Shift+N** opens another window on the same vault, and **Open a vault in a new window…** opens any vault beside the one you have. Opening a note that another window already shows brings that window forward instead of opening the note twice.

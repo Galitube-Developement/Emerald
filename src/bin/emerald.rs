@@ -1922,6 +1922,10 @@ struct Notebook {
     update_check: Option<mpsc::Receiver<Result<Option<update::Release>>>>,
     /// The running check was started from Settings, so "up to date" is worth saying.
     update_manual: bool,
+    /// The next check follows a channel switch: it may offer an older version.
+    update_switched: bool,
+    /// Why the last update check failed, if it did.
+    update_failed: Option<String>,
     last_update_check: Option<Instant>,
     /// A newer release, once a check has found one.
     update: Option<update::Release>,
@@ -2049,6 +2053,8 @@ impl Notebook {
             remove_vault: None,
             update_check: None,
             update_manual: false,
+            update_switched: false,
+            update_failed: None,
             last_update_check: None,
             update: None,
             update_prompt: false,
@@ -2248,8 +2254,9 @@ impl Notebook {
         self.update_check = Some(rx);
         let ctx = ctx.clone();
         let channel = self.prefs.update_channel;
+        let switched = std::mem::take(&mut self.update_switched);
         std::thread::spawn(move || {
-            let _ = tx.send(update::check(channel));
+            let _ = tx.send(update::check(channel, switched));
             shell::wake(&ctx);
         });
     }
@@ -2258,6 +2265,7 @@ impl Notebook {
         if let Some(rx) = &self.update_check {
             if let Ok(r) = rx.try_recv() {
                 self.update_check = None;
+                self.update_failed = r.as_ref().err().map(|e| e.to_string());
                 match r {
                     Ok(Some(rel)) => {
                         let skipped = self.prefs.skip_version.as_deref() == Some(rel.version.as_str());
@@ -2288,7 +2296,8 @@ impl Notebook {
         if let Some(rx) = &self.update_job {
             if let Ok(r) = rx.try_recv() {
                 self.update_job = None;
-                match r.and_then(|path| update::install(&path)) {
+                let older = self.update.as_ref().is_some_and(|u| u.older);
+                match r.and_then(|path| update::install(&path, older)) {
                     Ok(true) => {
                         // A helper installs the new version once Emerald has closed.
                         if let Err(e) = self.save() {
@@ -2321,11 +2330,27 @@ impl Notebook {
         };
         let p = pal();
         let downloading = self.update_job.is_some();
-        let (_, close) = dialog(ctx, "update", "Update available", 440., !downloading, |ui| {
-            ui.heading(format!("Emerald {} is available", rel.version));
-            ui.label(muted(format!("You have version {}.", update::VERSION)));
-            ui.add_space(8.);
-            ui.label(egui::RichText::new("What's new").strong().color(p.text));
+        let channel = self.prefs.update_channel.label();
+        let title = if rel.older { "Older version" } else { "Update available" };
+        let (_, close) = dialog(ctx, "update", title, 440., !downloading, |ui| {
+            if rel.older {
+                ui.heading(format!("Emerald {} on the {channel} channel", rel.version));
+                ui.label(muted(format!("You have version {}, which is newer.", update::VERSION)));
+                ui.add_space(6.);
+                ui.label(
+                    egui::RichText::new(
+                        "Installing an older version reinstalls Emerald. Features that only your current version has won't be there, and what they saved may be ignored. Your notes, vaults and settings stay.",
+                    )
+                    .color(p.amber),
+                );
+                ui.add_space(8.);
+                ui.label(egui::RichText::new(format!("About {}", rel.version)).strong().color(p.text));
+            } else {
+                ui.heading(format!("Emerald {} is available", rel.version));
+                ui.label(muted(format!("You have version {}.", update::VERSION)));
+                ui.add_space(8.);
+                ui.label(egui::RichText::new("What's new").strong().color(p.text));
+            }
             if rel.changes.is_empty() {
                 ui.label(muted("This release has no notes. The release page may say more."));
             } else {
@@ -2350,7 +2375,9 @@ impl Notebook {
                 ui.label(egui::RichText::new(m).color(if *err { p.red } else { p.muted }));
             }
             if rel.installable() && !downloading {
-                let how = if cfg!(windows) {
+                let how = if cfg!(windows) && rel.older {
+                    "Emerald closes, removes this version, installs the older one and opens again. Windows asks for permission first."
+                } else if cfg!(windows) {
                     "Emerald closes, installs the update and opens again. Windows asks for permission first."
                 } else if cfg!(target_os = "macos") {
                     "Emerald closes, replaces itself with the new version and opens again."
@@ -2363,7 +2390,8 @@ impl Notebook {
             }
             ui.add_space(4.);
             ui.horizontal(|ui| {
-                if rel.installable() && ui.add_enabled(!downloading, egui::Button::new(egui::RichText::new("Update now").color(p.on_accent)).fill(p.accent)).clicked() {
+                let (label, fill) = if rel.older { ("Install older version", p.amber) } else { ("Update now", p.accent) };
+                if rel.installable() && ui.add_enabled(!downloading, egui::Button::new(egui::RichText::new(label).color(p.on_accent)).fill(fill)).clicked() {
                     match self.save() {
                         Err(e) => self.update_msg = Some((true, e.to_string())),
                         Ok(()) => {
@@ -2381,10 +2409,10 @@ impl Notebook {
                 if ui.button("Release page").clicked() {
                     ctx.open_url(egui::OpenUrl::new_tab(&rel.page));
                 }
-                if ui.add_enabled(!downloading, egui::Button::new("Later")).clicked() {
+                if ui.add_enabled(!downloading, egui::Button::new(if rel.older { "Keep my version" } else { "Later" })).clicked() {
                     self.update_prompt = false;
                 }
-                if ui.add_enabled(!downloading, egui::Button::new("Skip this version")).on_hover_text("Don't offer this version again").clicked() {
+                if !rel.older && ui.add_enabled(!downloading, egui::Button::new("Skip this version")).on_hover_text("Don't offer this version again").clicked() {
                     self.prefs.skip_version = Some(rel.version.clone());
                     self.save_prefs();
                     self.update_prompt = false;
@@ -2422,11 +2450,12 @@ impl Notebook {
                 // What was found on the old channel may not belong to the new one.
                 self.update = None;
                 self.update_prompt = false;
+                self.update_switched = true;
                 self.check_for_update(ctx, true);
             }
         });
         if self.prefs.update_channel == update::Channel::Stable && update::VERSION.contains('-') {
-            ui.label(egui::RichText::new(format!("You have a {} version. Emerald stays on it until a stable release is newer.", update::VERSION)).small().color(p.muted));
+            ui.label(egui::RichText::new(format!("You have the pre-release {}. Switching here offers the newest stable version to install instead; otherwise Emerald keeps yours until a stable release is newer.", update::VERSION)).small().color(p.muted));
             ui.add_space(6.);
         }
         setting(ui, "Check automatically", "Ask GitHub for a newer version at start and twice a day. Nothing about you or your notes is sent.", |ui| {
@@ -2441,13 +2470,21 @@ impl Notebook {
         match &self.update {
             Some(rel) => {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("Version {} is available.", rel.version)).color(p.accent));
-                    if ui.button("Show update…").clicked() {
+                    if rel.older {
+                        ui.label(egui::RichText::new(format!("The {} channel is at {}, older than yours.", self.prefs.update_channel.label(), rel.version)).color(p.amber));
+                    } else {
+                        ui.label(egui::RichText::new(format!("Version {} is available.", rel.version)).color(p.accent));
+                    }
+                    if ui.button(if rel.older { "Show…" } else { "Show update…" }).clicked() {
                         self.update_prompt = true;
                     }
                 });
             }
-            None if self.last_update_check.is_some() && self.update_check.is_none() => {
+            None if self.update_check.is_some() => {}
+            None if self.update_failed.is_some() => {
+                ui.label(egui::RichText::new(format!("Couldn't check for updates: {}", self.update_failed.as_deref().unwrap_or_default())).color(p.red));
+            }
+            None if self.last_update_check.is_some() => {
                 ui.label(muted(format!("Up to date. Last checked {}.", self.last_update_check.map(ago).unwrap_or_default())));
             }
             None => {}
@@ -3886,8 +3923,13 @@ impl Notebook {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let nconf = self.conflicts().len();
                         let offered = self.update.as_ref().filter(|u| self.prefs.skip_version.as_deref() != Some(u.version.as_str()));
-                        if let Some(v) = offered.map(|u| u.version.clone()) {
-                            if ui.add(egui::Button::new(egui::RichText::new(format!("⬆ Update to {v}")).size(12.5).color(p.accent)).frame(false)).on_hover_text("A newer version of Emerald is available").clicked() {
+                        if let Some((v, older)) = offered.map(|u| (u.version.clone(), u.older)) {
+                            let (text, colour, tip) = if older {
+                                (format!("⬇ {v} available"), p.amber, "An older version, from the update channel you switched to")
+                            } else {
+                                (format!("⬆ Update to {v}"), p.accent, "A newer version of Emerald is available")
+                            };
+                            if ui.add(egui::Button::new(egui::RichText::new(text).size(12.5).color(colour)).frame(false)).on_hover_text(tip).clicked() {
                                 self.update_prompt = true;
                             }
                         }

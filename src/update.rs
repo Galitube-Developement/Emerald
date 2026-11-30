@@ -70,6 +70,9 @@ pub struct Release {
     /// What changed, newest version first: every release after the running one, as
     /// `(version, Markdown notes)`. Releases without notes are left out.
     pub changes: Vec<(String, String)>,
+    /// An older version than the one running: the newest of a channel the user switched to.
+    /// Installing it reinstalls Emerald.
+    pub older: bool,
     /// The client installer for this computer and the checksum list, when the release has them.
     installer: Option<(String, String)>,
     sums: Option<String>,
@@ -176,45 +179,66 @@ fn installer_name() -> Option<&'static str> {
     }
 }
 /// Ask GitHub for the latest release on `channel`. `None` means this version is up to date.
+/// Right after switching channels (`switched`), the channel's newest release is offered even
+/// when it is older than this version, so going back to Stable can go back to its version.
 /// `EMERALD_PRETEND_VERSION` makes the check act as that version, to try the update window.
-pub fn check(channel: Channel) -> Result<Option<Release>> {
+pub fn check(channel: Channel, switched: bool) -> Result<Option<Release>> {
     let current = std::env::var("EMERALD_PRETEND_VERSION").unwrap_or_else(|_| VERSION.to_owned());
-    check_at(RELEASES, &current, channel)
+    // EMERALD_RELEASES points the check at another release list, to try it out.
+    let url = std::env::var("EMERALD_RELEASES").unwrap_or_else(|_| RELEASES.to_owned());
+    check_at(&url, &current, channel, switched)
 }
 /// The changes part of a release's notes, without the install text after it.
 fn changes_of(body: &str) -> Option<String> {
     let notes = body.split(NOTES_END).next().unwrap_or_default().trim();
     (!notes.is_empty() && !notes.starts_with(OLD_BOILERPLATE)).then(|| notes.to_owned())
 }
-fn check_at(url: &str, current: &str, channel: Channel) -> Result<Option<Release>> {
+fn check_at(url: &str, current: &str, channel: Channel, switched: bool) -> Result<Option<Release>> {
     let list: Vec<GhRelease> = client(15)?
         .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()?
         .error_for_status()?
         .json()?;
-    let mut newer_ones: Vec<GhRelease> = list.into_iter().filter(|r| !r.draft && channel.takes(&r.tag_name, r.prerelease) && newer(current, &r.tag_name)).collect();
-    newer_ones.sort_by(|a, b| parse(&b.tag_name).cmp(&parse(&a.tag_name)));
-    let mut newer_ones = newer_ones.into_iter();
-    let Some(r) = newer_ones.next() else {
-        return Ok(None);
-    };
-    let version = |tag: &str| tag.trim_start_matches(['v', 'V']).to_owned();
+    let mut in_channel: Vec<GhRelease> = list.into_iter().filter(|r| !r.draft && parse(&r.tag_name).is_some() && channel.takes(&r.tag_name, r.prerelease)).collect();
+    in_channel.sort_by(|a, b| parse(&b.tag_name).cmp(&parse(&a.tag_name)));
+    let older = !in_channel.first().is_some_and(|r| newer(current, &r.tag_name));
+    if older {
+        // Nothing newer. After a switch, offer the channel's newest unless it is this version.
+        let newest = in_channel.into_iter().next().filter(|r| switched && parse(&r.tag_name) != parse(current));
+        return Ok(newest.map(|r| release(r, Vec::new(), true)));
+    }
+    let mut newer_ones = in_channel.into_iter().filter(|r| newer(current, &r.tag_name));
+    let r = newer_ones.next().expect("a newer release");
+    let newer_ones: Vec<GhRelease> = newer_ones.collect();
     // Nightly builds of the same work share their notes: show those once.
     let mut changes: Vec<(String, String)> = Vec::new();
-    for (v, notes) in std::iter::once(&r).chain(newer_ones.as_slice()).filter_map(|x| Some((version(&x.tag_name), changes_of(x.body.as_deref()?)?))) {
+    for (v, notes) in newer_ones.iter().filter_map(|x| Some((version(&x.tag_name), changes_of(x.body.as_deref()?)?))) {
         if !changes.iter().any(|(_, n)| *n == notes) {
             changes.push((v, notes));
         }
     }
+    Ok(Some(release(r, changes, false)))
+}
+fn version(tag: &str) -> String {
+    tag.trim_start_matches(['v', 'V']).to_owned()
+}
+/// What to offer for `r`; `changes` are the notes of the releases after it, newest first.
+fn release(r: GhRelease, mut changes: Vec<(String, String)>, older: bool) -> Release {
+    if let Some(notes) = r.body.as_deref().and_then(changes_of) {
+        // Shared notes go under the newest version that has them.
+        changes.retain(|(_, n)| *n != notes);
+        changes.insert(0, (version(&r.tag_name), notes));
+    }
     let url_of = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
-    Ok(Some(Release {
+    Release {
         version: version(&r.tag_name),
         installer: installer_name().and_then(|n| Some((n.to_owned(), url_of(n)?))),
         sums: url_of("SHA256SUMS"),
         changes,
         page: r.html_url.clone(),
-    }))
+        older,
+    }
 }
 /// The expected SHA-256 of `name` in a `sha256sum` listing.
 fn expected_hash(sums: &str, name: &str) -> Option<String> {
@@ -243,13 +267,44 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf> {
 pub fn download_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Emerald").join("update")
 }
-/// Install the downloaded update. Returns `true` when Emerald must quit now: a helper then
-/// waits for it to close, installs the new version and starts it again. Returns `false`
-/// when the installer was only opened for the user to finish.
-pub fn install(path: &Path) -> Result<bool> {
+/// The Windows downgrade: an elevated script that removes the installed Emerald and installs
+/// the older MSI, and the command that waits for this process to end, runs it and restarts.
+fn downgrade_scripts(path: &Path, script: &Path, exe: &Path, pid: &str) -> (String, String) {
+    let q = |p: &Path| p.display().to_string().replace('\'', "''");
+    let body = format!(
+        "$ErrorActionPreference = 'Continue'\r\n\
+         Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall' | Get-ItemProperty |\r\n\
+         Where-Object {{ $_.DisplayName -eq 'Emerald' -and $_.PSChildName -like '{{*' }} |\r\n\
+         ForEach-Object {{ Start-Process msiexec -ArgumentList ('/x ' + $_.PSChildName + ' /passive') -Wait }}\r\n\
+         Start-Process msiexec -ArgumentList ('/i \"' + '{}' + '\" /passive') -Wait\r\n",
+        q(path)
+    );
+    let outer = format!(
+        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+         Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File \"' + '{}' + '\"'); \
+         Start-Process '{}'",
+        q(script),
+        q(exe)
+    );
+    (body, outer)
+}
+/// Install the downloaded update (an `older` version reinstalls Emerald). Returns `true` when
+/// Emerald must quit now: a helper then waits for it to close, installs the version and
+/// starts it again. Returns `false` when the installer was only opened for the user to finish.
+pub fn install(path: &Path, older: bool) -> Result<bool> {
     let pid = std::process::id().to_string();
     let exe = std::env::current_exe()?;
     let spawn = |c: &mut std::process::Command| c.spawn().map(|_| ()).map_err(|e| anyhow!("Couldn't start the installer: {e}"));
+    if cfg!(windows) && older {
+        // Installers up to 2.3.2 refuse to replace a newer version, so remove the installed
+        // Emerald first (settings and vaults stay), then install. One elevated script, so
+        // Windows asks for permission once.
+        let script = path.with_extension("ps1");
+        let (body, outer) = downgrade_scripts(path, &script, &exe, &pid);
+        atomic(&script, body.as_bytes())?;
+        spawn(std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &outer]))?;
+        return Ok(true);
+    }
     if cfg!(windows) {
         // The MSI replaces the installed version (MajorUpgrade); /passive shows only progress.
         let q = |p: &Path| p.display().to_string().replace('\'', "''");
@@ -297,7 +352,7 @@ open "$dmg""#;
     // pkexec or apt, or if the user cancels, open the package in the software installer.
     const SCRIPT: &str = r#"pid=$1 deb=$2 exe=$3
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-if command -v pkexec >/dev/null && command -v apt-get >/dev/null && pkexec apt-get install -y "$deb"; then
+if command -v pkexec >/dev/null && command -v apt-get >/dev/null && pkexec apt-get install -y --allow-downgrades "$deb"; then
   exec "$exe"
 fi
 xdg-open "$deb""#;
@@ -343,6 +398,16 @@ mod tests {
         assert!(Nightly.takes("v2.4.0", false));
     }
     #[test]
+    fn downgrade_script_removes_then_installs() {
+        let (body, outer) = downgrade_scripts(Path::new(r"C:\Users\O'Neil\AppData\Local\Emerald\update\Emerald.msi"), Path::new(r"C:\u\Emerald.ps1"), Path::new(r"C:\Program Files\Emerald\emerald.exe"), "42");
+        println!("--- script\n{body}\n--- command\n{outer}");
+        let remove = body.find("/x ").unwrap();
+        let install = body.find("/i ").unwrap();
+        assert!(remove < install);
+        assert!(body.contains("O''Neil"), "single quotes are doubled for PowerShell");
+        assert!(outer.contains("Wait-Process -Id 42") && outer.contains("-Verb RunAs"));
+    }
+    #[test]
     fn checksums_are_found_by_file_name() {
         let sums = "AB12  Emerald-Client_Windows_x64.msi\ncd34 *Emerald-Client_Linux_x64.deb\n";
         assert_eq!(expected_hash(sums, "Emerald-Client_Windows_x64.msi").as_deref(), Some("ab12"));
@@ -383,14 +448,20 @@ Install"),
                 axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
             })
         });
-        let r = check_at(&format!("{base}/list"), "2.2.4", Channel::Stable).unwrap().expect("newer release");
+        let r = check_at(&format!("{base}/list"), "2.2.4", Channel::Stable, false).unwrap().expect("newer release");
         assert_eq!(r.version, "2.4.0");
         let got: Vec<_> = r.changes.iter().map(|(v, n)| (v.as_str(), n.as_str())).collect();
         assert_eq!(got, [("2.4.0", "- D"), ("2.3.0", "- C"), ("2.2.5", "- B")]);
-        let beta = check_at(&format!("{base}/list"), "2.2.4", Channel::Beta).unwrap().expect("newer beta");
+        let beta = check_at(&format!("{base}/list"), "2.2.4", Channel::Beta, false).unwrap().expect("newer beta");
         assert_eq!(beta.version, "2.5.0-beta.1");
         assert_eq!(beta.changes.len(), 4);
-        assert!(check_at(&format!("{base}/list"), "2.5.0-beta.1", Channel::Stable).unwrap().is_none());
+        assert!(check_at(&format!("{base}/list"), "2.5.0-beta.1", Channel::Stable, false).unwrap().is_none());
+        // Back to Stable from the beta: only right after switching is the older 2.4.0 offered.
+        let back = check_at(&format!("{base}/list"), "2.5.0-beta.1", Channel::Stable, true).unwrap().expect("older stable");
+        assert_eq!((back.version.as_str(), back.older), ("2.4.0", true));
+        assert_eq!(back.changes, [("2.4.0".to_owned(), "- D".to_owned())]);
+        assert!(check_at(&format!("{base}/list"), "2.4.0", Channel::Stable, true).unwrap().is_none());
+        assert!(!check_at(&format!("{base}/list"), "2.2.4", Channel::Stable, true).unwrap().unwrap().older);
     }
     #[test]
     fn downloads_are_verified() {
@@ -421,9 +492,9 @@ Install"),
                     axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
                 })
             });
-            let r = check_at(&format!("{base}/latest"), "2.1.3", Channel::Stable).unwrap().expect("newer release");
+            let r = check_at(&format!("{base}/latest"), "2.1.3", Channel::Stable, false).unwrap().expect("newer release");
             assert_eq!(r.version, "99.0.0");
-            assert!(check_at(&format!("{base}/latest"), "99.0.0", Channel::Stable).unwrap().is_none());
+            assert!(check_at(&format!("{base}/latest"), "99.0.0", Channel::Stable, false).unwrap().is_none());
             if installer_name().is_none() {
                 return;
             }
