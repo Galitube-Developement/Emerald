@@ -10,7 +10,7 @@ permissions:
 jobs:
   # A push to main releases the version in Cargo.toml when no tag for it exists yet.
   # A push to BetaAlpha publishes a beta and a push to premade a nightly build: the next
-  # version with -beta.<run> or -nightly.<run>, as a pre-release for that channel.
+  # minor version with -beta.<run> or -nightly.<run>, as a pre-release for that channel.
   # Pushing a v* tag by hand releases that tag (a pre-release if it has a "-" part).
   version:
     runs-on: ubuntu-latest
@@ -37,11 +37,12 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
             if [[ "$GITHUB_REF" == refs/heads/BetaAlpha ]]; then kind=beta; else kind=nightly; fi
-            # A pre-release leads up to the next release: if this version is out already,
-            # it is a build of the next patch version.
+            # A pre-release leads up to the next feature release: if this version is out
+            # already, it is a build of the next minor version. Patch releases from main
+            # (2.3.2) then stay below it (2.4.0-beta.5) and aren't offered over it.
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
               IFS=. read -r major minor patch <<< "${version%%-*}"
-              version="$major.$minor.$((patch + 1))"
+              version="$major.$((minor + 1)).0"
             fi
             version="$version-$kind.$GITHUB_RUN_NUMBER"
             echo "Publishing $kind build v$version."

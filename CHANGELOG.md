@@ -11,7 +11,7 @@ example `## 2.3.0`) in the commit that bumps the version.
 
 Each update channel has a branch: `main` is Stable, `BetaAlpha` is Beta, `premade` is
 Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premade` publishes
-the next version with `-beta.<run>` or `-nightly.<run>` (the five newest of each are kept),
+the next minor version with `-beta.<run>` or `-nightly.<run>` (the five newest of each are kept),
 with notes from `## Unreleased`.
 
 ## Unreleased
