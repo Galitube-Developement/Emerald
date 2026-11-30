@@ -11,7 +11,9 @@ example `## 2.3.0`) in the commit that bumps the version.
 
 ## Unreleased
 
-- Background sync: after you close the window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window, and opening Emerald stops it. Turn it off in **Settings › System**.
+- Background sync: after you close the last window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window until you open Emerald again. Turn it off in **Settings › System**.
+- Several windows in one Emerald: **Ctrl+Shift+N** opens another window on the same vault, and **Open a vault in a new window…** opens any vault beside the one you have. Opening a note that another window already shows brings that window forward instead of opening the note twice.
+- Emerald runs only once: starting it again brings the running Emerald forward (or opens the vault you asked for in a new window) instead of starting a second copy.
 - Start at login, in **Settings › System**: Emerald starts with your computer and syncs in the background, or opens its window if background sync is off.
 
 ## 2.3.1

@@ -7,8 +7,12 @@ use emerald::{atomic, digest, index, sync, target, update, Index, Vault};
 use notify::Watcher;
 #[path = "emerald/background.rs"]
 mod background;
+#[path = "emerald/instance.rs"]
+mod instance;
 #[path = "emerald/login.rs"]
 mod login;
+#[path = "emerald/shell.rs"]
+mod shell;
 use std::{
     collections::BTreeMap,
     fs,
@@ -38,7 +42,8 @@ struct Args {
     /// Open the log pane at start
     #[arg(long)]
     verbose: bool,
-    /// Keep the vaults syncing without a window (what closing the window leaves running)
+    /// Keep the vaults syncing without opening a window (what closing the last window
+    /// leaves running)
     #[arg(long)]
     background: bool,
     /// Started by the system at login: sync in the background if that is turned on,
@@ -46,7 +51,7 @@ struct Args {
     #[arg(long, hide = true)]
     login: bool,
 }
-/// Set when the window closes to install an update: nothing may keep running then.
+/// Set when Emerald closes to install an update: nothing may keep running then.
 static NO_BACKGROUND: AtomicBool = AtomicBool::new(false);
 
 /// The vault made on first launch: Documents/Emerald.
@@ -67,65 +72,39 @@ fn startup_vault() -> PathBuf {
 const VSYNC: bool = !cfg!(target_os = "linux");
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
-    if args.background || (args.login && background::wanted(&load_json(prefs_file()))) {
-        background::run();
+    let background = args.background || (args.login && background::wanted(&load_json(prefs_file())));
+    let vault = args.vault.map(|p| std::path::absolute(&p).unwrap_or(p));
+    // One Emerald per user: if one runs, it opens the window and this start ends here.
+    let Some(inst) = instance::claim(vault.as_deref(), background) else {
         return Ok(());
-    }
-    // Only one of the window and the background process syncs a vault at a time.
-    background::stop_running();
+    };
     login::refresh();
-    let verbose = args.verbose;
-    let first_run = args.vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
-    let path = args.vault.unwrap_or_else(startup_vault);
-    // On Linux the app ID (Wayland app_id, X11 WM_CLASS) must match the installed
-    // dev.emerald.Vault.desktop, or docks show a generic icon named "Unknown".
-    let viewport = egui::ViewportBuilder::default().with_inner_size([1060., 720.]).with_app_id("dev.emerald.Vault");
-    // On macOS, the Dock icon comes from the app bundle's AppIcon.icns. Setting a
-    // runtime window icon here overrides it with the generic window PNG in the Dock.
-    #[cfg(not(target_os = "macos"))]
-    let viewport = {
-        let icon = image::load_from_memory(include_bytes!("../../assets/emerald-256.png"))
-            .expect("valid Emerald app icon")
-            .into_rgba8();
-        let (icon_width, icon_height) = icon.dimensions();
-        let icon = egui::IconData {
-            rgba: icon.into_raw(),
-            width: icon_width,
-            height: icon_height,
-        };
-        viewport.with_icon(std::sync::Arc::new(icon))
-    };
-    let options = eframe::NativeOptions {
-        viewport,
-        vsync: VSYNC,
-        // OpenGL flickers on some Windows drivers; DirectX via wgpu does not.
-        #[cfg(windows)]
-        renderer: eframe::Renderer::Wgpu,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "Emerald",
-        options,
-        Box::new(move |cc| {
-            fonts(&cc.egui_ctx);
-            let mut app = Notebook::new(path)?;
-            app.show_log = verbose;
-            let flag = app.vault.root.join(".emerald-tour");
-            if first_run {
-                // Offer to import a folder or download a server vault before the tour.
-                app.welcome = true;
-                let _ = fs::write(flag, "");
-            } else if !flag.exists() {
-                app.tour = Some(0);
-                let _ = fs::write(flag, "");
+    let first_run = vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
+    let mut first = Some((first_run, args.verbose));
+    let mut opens = if background { Vec::new() } else { vec![vault] };
+    let result = loop {
+        if opens.is_empty() {
+            match background::run(&inst) {
+                Some(o) => opens = o,
+                None => break Ok(()),
             }
-            Ok(Box::new(app))
-        }),
-    )?;
-    if !NO_BACKGROUND.load(Ordering::Relaxed) && background::wanted(&load_json(prefs_file())) {
-        background::spawn();
-    }
-    Ok(())
+        }
+        if let Err(e) = shell::run(&inst, std::mem::take(&mut opens), first.take()) {
+            break Err(e);
+        }
+        // The last window closed.
+        if NO_BACKGROUND.load(Ordering::Relaxed) || !background::wanted(&load_json(prefs_file())) {
+            break Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            inst.release();
+            background::spawn();
+            return Ok(());
+        }
+    };
+    inst.release();
+    result
 }
 
 // ---------------------------------------------------------------- theme
@@ -1577,6 +1556,13 @@ fn save_json<T: serde::Serialize>(p: Option<PathBuf>, v: &T) {
         }
     }
 }
+/// Bumped whenever a window saves the settings, so the other windows load them again.
+static PREFS_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Save the settings that every window shares.
+fn store_prefs(p: &Prefs) -> u64 {
+    save_json(prefs_file(), p);
+    PREFS_GEN.fetch_add(1, Ordering::Relaxed) + 1
+}
 fn prefs_file() -> Option<PathBuf> {
     config_dir().map(|d| d.join("app.json"))
 }
@@ -1910,6 +1896,16 @@ struct Notebook {
     remote_rx: Option<mpsc::Receiver<()>>,
     /// Keeps the listener thread alive; it stops when this notebook is dropped.
     alive: std::sync::Arc<()>,
+    /// Its window is closing: everything is saved and nothing waits for a sync pass.
+    closing: bool,
+    /// Not the first window: it leaves the automatic update check to that one.
+    secondary: bool,
+    /// The version of the shared settings this window has loaded (see `store_prefs`).
+    prefs_gen: u64,
+    /// "Your vaults" opens the picked vault in a new window.
+    vault_win_new: bool,
+    /// The window this notebook is shown in.
+    viewport: egui::ViewportId,
     remove_vault: Option<RemoveVault>,
     // updates
     update_check: Option<mpsc::Receiver<Result<Option<update::Release>>>>,
@@ -1975,10 +1971,10 @@ impl Notebook {
         let canon = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         prefs.recent.retain(|p| p != &canon);
         prefs.recent.insert(0, canon);
-        save_json(prefs_file(), &prefs);
+        store_prefs(&prefs);
         let session: Session = load_json(session_file(&path));
         let mut app = Self {
-            vault: Vault::new(path, String::new())?,
+            vault: shell::shared_vault(path)?,
             notes: Default::default(),
             doc: Default::default(),
             tabs: Vec::new(),
@@ -2034,6 +2030,11 @@ impl Notebook {
             skipped: Vec::new(),
             remote_rx: None,
             alive: Default::default(),
+            closing: false,
+            secondary: false,
+            prefs_gen: PREFS_GEN.load(Ordering::Relaxed),
+            vault_win_new: false,
+            viewport: egui::ViewportId::ROOT,
             remove_vault: None,
             update_check: None,
             update_manual: false,
@@ -2213,7 +2214,7 @@ impl Notebook {
             for p in ev.paths {
                 let _ = tx.send(p);
             }
-            ctx.request_repaint();
+            shell::wake(&ctx);
         })
         .and_then(|mut w| w.watch(&self.vault.root, notify::RecursiveMode::Recursive).map(|_| w));
         match watcher {
@@ -2236,7 +2237,7 @@ impl Notebook {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(update::check());
-            ctx.request_repaint();
+            shell::wake(&ctx);
         });
     }
     /// Check for a newer version at start and twice a day, and finish a running download.
@@ -2290,7 +2291,7 @@ impl Notebook {
                 }
             }
         }
-        if !self.prefs.no_update_check {
+        if !self.prefs.no_update_check && !self.secondary {
             match self.last_update_check {
                 Some(t) if t.elapsed() < UPDATE_CHECK => ctx.request_repaint_after(UPDATE_CHECK - t.elapsed()),
                 _ => self.check_for_update(ctx, false),
@@ -2359,7 +2360,7 @@ impl Notebook {
                             let (rel, ctx) = (rel.clone(), ctx.clone());
                             std::thread::spawn(move || {
                                 let _ = tx.send(update::download(&rel, &update::download_dir()));
-                                ctx.request_repaint();
+                                shell::wake(&ctx);
                             });
                         }
                     }
@@ -2372,7 +2373,7 @@ impl Notebook {
                 }
                 if ui.add_enabled(!downloading, egui::Button::new("Skip this version")).on_hover_text("Don't offer this version again").clicked() {
                     self.prefs.skip_version = Some(rel.version.clone());
-                    save_json(prefs_file(), &self.prefs);
+                    self.save_prefs();
                     self.update_prompt = false;
                 }
             });
@@ -2402,7 +2403,7 @@ impl Notebook {
         let mut auto = !self.prefs.no_update_check;
         if ui.checkbox(&mut auto, "Check for updates automatically").on_hover_text("Asks GitHub for the latest release at start and twice a day. Nothing about you or your notes is sent.").changed() {
             self.prefs.no_update_check = !auto;
-            save_json(prefs_file(), &self.prefs);
+            self.save_prefs();
         }
         ui.horizontal(|ui| {
             let checking = self.update_check.is_some();
@@ -2433,7 +2434,7 @@ impl Notebook {
                     Ok(Some(t)) => {
                         // The first answer only tells us where the server is.
                         if !token.is_empty() && t != token && tx.send(()).is_ok() {
-                            ctx.request_repaint();
+                            shell::wake(&ctx);
                         }
                         token = t;
                     }
@@ -2547,6 +2548,10 @@ impl Notebook {
         Ok(())
     }
     fn open(&mut self, n: String) -> Result<()> {
+        // A note is open in one window only: show it where it is.
+        if shell::show_note_elsewhere(self.viewport, &self.vault.root, &n) {
+            return Ok(());
+        }
         self.save()?;
         self.load(n)
     }
@@ -2961,7 +2966,7 @@ impl Notebook {
         self.sync_state = SyncState::Syncing;
         std::thread::spawn(move || {
             let _ = tx.send(sync::run(vault));
-            ctx.request_repaint();
+            shell::wake(&ctx);
         });
         Ok(())
     }
@@ -3180,8 +3185,26 @@ impl Notebook {
 
 // ---------------------------------------------------------------- frame
 
-impl eframe::App for Notebook {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+impl Notebook {
+    /// Save the settings, which every window shares.
+    fn save_prefs(&mut self) {
+        self.prefs_gen = store_prefs(&self.prefs);
+    }
+    /// Take over the update state of a window that closes, like switching vaults does.
+    fn adopt_updates(&mut self, from: &mut Notebook) {
+        self.last_update_check = from.last_update_check;
+        self.update = from.update.take();
+        self.update_check = from.update_check.take();
+        self.update_job = from.update_job.take();
+    }
+    /// One frame of this notebook's window.
+    fn frame(&mut self, ctx: &egui::Context) {
+        // Another window changed the settings.
+        let gen = PREFS_GEN.load(Ordering::Relaxed);
+        if gen != self.prefs_gen {
+            self.prefs = load_json(prefs_file());
+            self.prefs_gen = gen;
+        }
         // Theme: follow the system unless the user picked one.
         let light = match self.prefs.theme {
             ThemePref::Light => true,
@@ -3206,6 +3229,8 @@ impl eframe::App for Notebook {
             } else if let Err(e) = self.save() {
                 self.fail(e);
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose)
+            } else {
+                self.closing = true;
             }
         }
         self.watch(ctx);
@@ -3289,6 +3314,9 @@ impl eframe::App for Notebook {
         let mut want_new: Option<String> = None;
 
         // ---------------- shortcuts
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::N)) {
+            shell::open_window(self.vault.root.clone(), true);
+        }
         let (k_new, k_find, k_graph, k_close, k_pal, k_save) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::N),
@@ -3762,19 +3790,29 @@ impl eframe::App for Notebook {
                     let vaults: Vec<PathBuf> = self.prefs.recent.iter().skip(1).cloned().collect();
                     ui.menu_button(egui::RichText::new(format!("{vname} ⌄")).family(egui::FontFamily::Name("bold".into())).size(13.), |ui| {
                         ui.set_min_width(280.);
-                        vault_row(ui, &self.vault.root, true);
+                        if vault_row(ui, &self.vault.root, true).on_hover_text("Right-click to open it in another window too").secondary_clicked() {
+                            shell::open_window(self.vault.root.clone(), true);
+                            ui.close_menu();
+                        }
                         for v in vaults.iter().filter(|v| v.is_dir()).take(6) {
-                            if vault_row(ui, v, false).clicked() {
+                            let r = vault_row(ui, v, false).on_hover_text("Click to switch, right-click to open in a new window");
+                            if r.clicked() {
                                 let v = v.clone();
-                                if let Err(e) = self.switch_to(v, false) {
-                                    self.fail(e);
-                                }
+                                self.go_to(v);
+                                ui.close_menu();
+                            }
+                            if r.secondary_clicked() {
+                                shell::open_window(v.clone(), true);
                                 ui.close_menu();
                             }
                         }
                         ui.separator();
                         if ui.button("All vaults, new vault, import…").clicked() {
                             self.vault_win = Some(String::new());
+                            ui.close_menu();
+                        }
+                        if ui.button("Open a vault in a new window…").clicked() {
+                            self.new_window();
                             ui.close_menu();
                         }
                         if ui.button("Reveal vault folder").clicked() {
@@ -4245,7 +4283,7 @@ impl Notebook {
         } else {
             self.prefs.side_preview = !self.prefs.side_preview;
         }
-        save_json(prefs_file(), &self.prefs);
+        self.save_prefs();
     }
     fn editor(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let p = pal();
@@ -4492,10 +4530,12 @@ impl Notebook {
             "appearance" => self.settings = Some(Section::Appearance),
             "theme" => {
                 self.prefs.theme = if IS_LIGHT.load(Ordering::Relaxed) { ThemePref::Dark } else { ThemePref::Light };
-                save_json(prefs_file(), &self.prefs);
+                self.save_prefs();
             }
             "log" => self.show_log = true,
             "vault" => self.vault_win = Some(String::new()),
+            "new-window" => shell::open_window(self.vault.root.clone(), true),
+            "vault-window" => self.new_window(),
             "vault-new" => self.start_setup(SetupKind::New),
             "vault-import" => self.start_setup(SetupKind::Import),
             "vault-server" => self.start_setup(SetupKind::Server),
@@ -4541,6 +4581,8 @@ impl Notebook {
             ("Settings".into(), "", "settings"),
             ("Switch light / dark theme".into(), "", "theme"),
             ("Open another vault…".into(), "", "vault"),
+            ("New window".into(), "Ctrl+Shift+N", "new-window"),
+            ("Open a vault in a new window…".into(), "", "vault-window"),
             ("New vault…".into(), "", "vault-new"),
             ("Import a folder as a vault…".into(), "", "vault-import"),
             ("Open a vault from the server…".into(), "", "vault-server"),
@@ -4810,7 +4852,7 @@ impl Notebook {
                             Section::Appearance => {
                                 setting(ui, "Theme", "Follow the system, or always use dark or light.", |ui| {
                                     if segmented(ui, &mut self.prefs.theme, &[(ThemePref::System, "System"), (ThemePref::Dark, "Dark"), (ThemePref::Light, "Light")]) {
-                                        save_json(prefs_file(), &self.prefs);
+                                        self.save_prefs();
                                     }
                                 });
                                 setting(ui, "Text size", "Zoom the whole window. Ctrl+= / Ctrl+− / Ctrl+0.", |ui| {
@@ -4830,19 +4872,19 @@ impl Notebook {
                                     let mut on = !self.prefs.full_width;
                                     if toggle(ui, &mut on).changed() {
                                         self.prefs.full_width = !on;
-                                        save_json(prefs_file(), &self.prefs);
+                                        self.save_prefs();
                                     }
                                 });
                                 setting(ui, "Preview beside the editor", "Show the rendered note next to the Markdown while you write. The button at the top of a note (or Ctrl+E) switches it too.", |ui| {
                                     if toggle(ui, &mut self.prefs.side_preview).changed() {
-                                        save_json(prefs_file(), &self.prefs);
+                                        self.save_prefs();
                                     }
                                 });
                                 setting(ui, "Highlight Markdown", "Show headings, emphasis, code and links styled while you edit.", |ui| {
                                     let mut on = !self.prefs.plain_editor;
                                     if toggle(ui, &mut on).changed() {
                                         self.prefs.plain_editor = !on;
-                                        save_json(prefs_file(), &self.prefs);
+                                        self.save_prefs();
                                     }
                                 });
                             }
@@ -4853,6 +4895,7 @@ impl Notebook {
                                 for (k, d) in [
                                     ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),
                                     ("Ctrl+N", "New note"),
+                                    ("Ctrl+Shift+N", "New window on this vault"),
                                     ("Ctrl+O, Ctrl+Shift+F", "Search notes"),
                                     ("Ctrl+G", "Graph view"),
                                     ("Ctrl+E", "Preview beside the editor"),
@@ -4901,11 +4944,11 @@ impl Notebook {
     fn system_section(&mut self, ui: &mut egui::Ui, result: &mut Result<()>) {
         let p = pal();
         let (where_, how) = if cfg!(windows) {
-            ("in the notification area", "Right-click its icon to sync now or quit.")
+            ("in the notification area", "Click its icon to open a window again; right-click to sync now or quit.")
         } else if cfg!(target_os = "macos") {
-            ("without a window or Dock icon", "Opening Emerald again stops it.")
+            ("without a window or Dock icon", "Opening Emerald shows a window again.")
         } else {
-            ("without a window", "Opening Emerald again stops it.")
+            ("without a window", "Opening Emerald shows a window again.")
         };
         setting(
             ui,
@@ -4913,7 +4956,7 @@ impl Notebook {
             &format!("When you close the window, Emerald keeps your vaults in sync {where_}. {how}"),
             |ui| {
                 if toggle(ui, &mut self.prefs.background_sync).changed() {
-                    save_json(prefs_file(), &self.prefs);
+                    self.save_prefs();
                 }
             },
         );
@@ -4986,7 +5029,7 @@ impl Notebook {
             }
             if ui.button("Turn off").on_hover_text("Stop offering vaults to other devices. The shared copy stays in its folder.").clicked() {
                 self.prefs.host = None;
-                save_json(prefs_file(), &self.prefs);
+                self.save_prefs();
                 self.say("The built-in server stops when you close Emerald");
             }
         });
@@ -5004,7 +5047,7 @@ impl Notebook {
             match start_host(&h) {
                 Ok(()) => {
                     self.prefs.host = Some(h.clone());
-                    save_json(prefs_file(), &self.prefs);
+                    self.save_prefs();
                     return self.connect_to_host(&h);
                 }
                 Err(e) => last = Some(e),
@@ -5227,7 +5270,7 @@ impl Notebook {
                                 (t, list)
                             });
                             let _ = tx.send(r);
-                            c.request_repaint();
+                            shell::wake(&c);
                         });
                     }
                 });
@@ -5281,7 +5324,7 @@ impl Notebook {
                 std::thread::spawn(move || {
                     let r = sync::test(&s, &t, Some(&v)).map(|m| (m, sync::vaults(&s, &t).ok()));
                     let _ = tx.send(r);
-                    c.request_repaint();
+                    shell::wake(&c);
                 });
             }
             if primary(ui, "Connect").clicked() && self.show_problems(&problems) {
@@ -5621,17 +5664,28 @@ impl Notebook {
             self.vault_infos = Some(self.prefs.recent.iter().filter(|v| v.is_dir()).map(|v| vault_info(v)).collect());
         }
         let infos = self.vault_infos.take().unwrap_or_default();
-        let (_, close) = dialog(ctx, "open-vault", "Your vaults", 560., true, |ui| {
-            ui.label(muted("Each vault is a folder of notes. Click one to switch to it; right-click for more."));
+        let new_window = self.vault_win_new;
+        let (title, hint) = if new_window {
+            ("Open in a new window", "Click a vault to open it in a window of its own.")
+        } else {
+            ("Your vaults", "Each vault is a folder of notes. Click one to switch to it; right-click for more.")
+        };
+        let (_, close) = dialog(ctx, "open-vault", title, 560., true, |ui| {
+            ui.label(muted(hint));
             ui.add_space(6.);
             egui::ScrollArea::vertical().max_height(300.).show(ui, |ui| {
                 for v in &infos {
                     let here = v.path == self.vault.root;
                     let r = vault_card(ui, v, here);
-                    if r.clicked() && !here {
+                    if r.clicked() && (!here || new_window) {
                         open_now = Some(v.path.clone());
                     }
                     r.context_menu(|ui| {
+                        if ui.button("Open in new window").clicked() {
+                            shell::open_window(v.path.clone(), true);
+                            keep = false;
+                            ui.close_menu();
+                        }
                         if ui.button("Reveal in file manager").clicked() {
                             reveal(&v.path);
                             ui.close_menu();
@@ -5696,15 +5750,23 @@ impl Notebook {
             open_now = Some(PathBuf::from(path.trim()));
         }
         if let Some(d) = open_now {
-            if let Err(e) = self.switch_to(d, false) {
-                self.fail(e);
+            if std::mem::take(&mut self.vault_win_new) {
+                shell::open_window(d, true);
+            } else {
+                self.go_to(d);
             }
         } else if keep && !close {
             self.vault_win = Some(path)
         }
         if self.vault_win.is_none() {
             self.vault_infos = None;
+            self.vault_win_new = false;
         }
+    }
+    /// Pick a vault to open in a new window.
+    fn new_window(&mut self) {
+        self.vault_win = Some(String::new());
+        self.vault_win_new = true;
     }
 
     /// The first note in a new vault: opened right away so there's something to type into.
@@ -5876,10 +5938,20 @@ fn scan_folder(root: &Path) -> Result<Scan> {
 
 impl Notebook {
     /// Open another vault in place of this one.
+    /// Show another vault: in this window, or by bringing forward the window that has it.
+    fn go_to(&mut self, p: PathBuf) {
+        if shell::open_elsewhere(&self.vault.root, &p) {
+            shell::open_window(p, false);
+        } else if let Err(e) = self.switch_to(p, false) {
+            self.fail(e);
+        }
+    }
     fn switch_to(&mut self, p: PathBuf, sync_now: bool) -> Result<()> {
         self.vault_infos = None;
         self.save()?;
         let mut nb = Notebook::new(p)?;
+        nb.secondary = self.secondary;
+        nb.viewport = self.viewport;
         nb.log = std::mem::take(&mut self.log);
         nb.show_log = self.show_log;
         // Opening another vault doesn't check for updates again or forget a found one.
@@ -5986,7 +6058,7 @@ impl Notebook {
                 Ok(())
             })();
             let _ = tx.send(r);
-            ctx.request_repaint();
+            shell::wake(&ctx);
         });
         st.job = Some(rx);
         st.pending = Some((folder, c.unwrap_or(sync::Connection { server: String::new(), token: String::new(), vault: None })));
@@ -6008,7 +6080,7 @@ impl Notebook {
                 let _ = fs::remove_file(old.join(".emerald-tour"));
                 if fs::remove_dir(&old).is_ok() {
                     self.prefs.recent.retain(|p| p != &old);
-                    save_json(prefs_file(), &self.prefs);
+                    self.save_prefs();
                 }
             }
             let _ = fs::write(self.vault.root.join(".emerald-tour"), "");
@@ -6082,9 +6154,7 @@ impl Notebook {
         self.vault_infos = Some(infos);
         if let Some(v) = switch {
             self.vault_infos = None;
-            if let Err(e) = self.switch_to(v, false) {
-                self.fail(e);
-            }
+            self.go_to(v);
         }
         if let Some(v) = remove {
             self.ask_remove_vault(v);
@@ -6107,9 +6177,10 @@ impl Notebook {
     /// Take a vault out of Emerald and, with `delete`, off this computer: `Some(false)` moves
     /// the folder to the system trash, `Some(true)` deletes it for good.
     fn drop_vault(&mut self, path: &Path, delete: Option<bool>) -> Result<()> {
+        ensure!(!shell::open_elsewhere(&self.vault.root, path), "This vault is open in another window. Close that window first");
         if *path == self.vault.root {
             // Open another vault first. The default one is created if there is no other.
-            let next = self.prefs.recent.iter().find(|p| *p != path && p.is_dir()).cloned();
+            let next = self.prefs.recent.iter().find(|p| *p != path && p.is_dir() && !shell::open_elsewhere(path, p)).cloned();
             let next = next.or_else(|| Some(default_vault()).filter(|d| fs::canonicalize(d).map_or(true, |d| d != path)));
             let next = next.ok_or_else(|| anyhow::anyhow!("Create or open another vault first"))?;
             let old = self.vault.clone();
@@ -6118,7 +6189,7 @@ impl Notebook {
             drop(old.lock.lock());
         }
         self.prefs.recent.retain(|p| p != path);
-        save_json(prefs_file(), &self.prefs);
+        self.save_prefs();
         let Some(permanent) = delete else {
             self.say(format!("Removed {} from Emerald. Its folder is still on this computer.", leaf_of(path)));
             return Ok(());
