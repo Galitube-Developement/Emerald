@@ -2,19 +2,24 @@ name: Build installers
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    # One branch per update channel: main is Stable, BetaAlpha is Beta, premade is Nightly.
+    branches: [main, BetaAlpha, premade]
     tags: ['v*']
 permissions:
   contents: read
 jobs:
   # A push to main releases the version in Cargo.toml when no tag for it exists yet.
-  # Pushing a v* tag by hand still releases that tag.
+  # A push to BetaAlpha publishes a beta and a push to premade a nightly build: the next
+  # minor version with -beta.<run> or -nightly.<run>, as a pre-release for that channel.
+  # Pushing a v* tag by hand releases that tag (a pre-release if it has a "-" part).
   version:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
       release: ${{ steps.check.outputs.release }}
       build: ${{ steps.check.outputs.build }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
       - id: check
@@ -23,13 +28,35 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
             echo "build=true" >> "$GITHUB_OUTPUT"
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi >> "$GITHUB_OUTPUT"
             exit 0
           fi
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            if [[ "$GITHUB_REF" == refs/heads/BetaAlpha ]]; then kind=beta; else kind=nightly; fi
+            # A pre-release leads up to the next feature release: if this version is out
+            # already, it is a build of the next minor version. Patch releases from main
+            # (2.3.2) then stay below it (2.4.0-beta.5) and aren't offered over it.
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
+              IFS=. read -r major minor patch <<< "${version%%-*}"
+              version="$major.$((minor + 1)).0"
+            fi
+            version="$version-$kind.$GITHUB_RUN_NUMBER"
+            echo "Publishing $kind build v$version."
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           tag="v$version"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
             echo "$tag is already released."
             echo "release=false" >> "$GITHUB_OUTPUT"
@@ -40,7 +67,7 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Check the changelog has notes for this release
-        if: steps.check.outputs.release == 'true'
+        if: steps.check.outputs.release == 'true' && steps.check.outputs.prerelease != 'true'
         run: bash packaging/changelog.sh "${{ steps.check.outputs.tag }}"
 
   packages:
@@ -50,6 +77,9 @@ jobs:
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    env:
+      # The version the app reports and the installers carry (src/update.rs, package.py).
+      EMERALD_VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - name: Install native WebView build dependencies
@@ -69,7 +99,8 @@ jobs:
             trap "kill $pid 2>/dev/null || true" EXIT
             for attempt in {1..60}; do
               kill -0 "$pid"
-              if xwininfo -root -tree | grep -Fq "\"Emerald\""; then exit 0; fi
+              # The window is titled "Emerald", then "<vault> – Emerald".
+              if xwininfo -root -tree | grep -Eq "\"([^\"]* – )?Emerald\""; then exit 0; fi
               sleep 1
             done
             exit 1
@@ -113,6 +144,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
         run: |
           cd installers
           mv emerald.msi Emerald-Client_Windows_x64.msi
@@ -131,9 +163,34 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then target=(--verify-tag); else target=(--target "$GITHUB_SHA"); fi
           # The version's CHANGELOG.md section comes first; Emerald shows the part before the
           # marker under "What's new" when it offers the update.
+          # Betas and nightly builds take the version's section if there is one, else the
+          # "Unreleased" section: what they bring that the last stable release doesn't.
           {
-            bash ../source/packaging/changelog.sh "$TAG" ../source/CHANGELOG.md
+            if [[ "$PRERELEASE" == true ]]; then
+              bash ../source/packaging/changelog.sh "$TAG" ../source/CHANGELOG.md 2>/dev/null \
+                || bash ../source/packaging/changelog.sh Unreleased ../source/CHANGELOG.md 2>/dev/null \
+                || echo "- Latest changes, not in a stable release yet."
+            else
+              bash ../source/packaging/changelog.sh "$TAG" ../source/CHANGELOG.md
+            fi
             printf '\n<!-- end of changes -->\n\n'
+            if [[ "$PRERELEASE" == true ]]; then
+              echo "A pre-release for the Beta or Nightly update channel (Settings › Updates in Emerald), built from ${GITHUB_SHA::7}. It may have bugs."
+              echo
+            fi
             echo "Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
           } > ../notes.md
-          gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes-file ../notes.md
+          if [[ "$PRERELEASE" == true ]]; then kind=(--prerelease); else kind=(--latest); fi
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" "${kind[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes-file ../notes.md
+      - name: Keep only the five newest builds of this channel
+        if: needs.version.outputs.prerelease == 'true' && github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          kind=$(sed -E 's/.*-([a-z]+)\.[0-9]+$/\1/' <<< "$TAG")
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name | test(\"-$kind\\\\.[0-9]+$\"))] | sort_by(.created_at) | reverse | .[5:] | .[].tag_name" |
+            while read -r tag; do
+              gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
+            done

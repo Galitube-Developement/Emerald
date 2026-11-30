@@ -9,6 +9,57 @@ const NOTES_END: &str = "<!-- end of changes -->";
 /// The install text that releases before the changelog carried instead of notes.
 const OLD_BOILERPLATE: &str = "Rust Markdown client and self-hosted sync server.";
 
+/// The version of this build, such as `2.4.0` or `2.4.1-nightly.57`. Release builds of
+/// a beta or nightly set `EMERALD_VERSION`; everything else uses the version in Cargo.toml.
+pub const VERSION: &str = match option_env!("EMERALD_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Which releases this computer is offered.
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Channel {
+    /// Releases from `main` only.
+    #[default]
+    Stable,
+    /// Stable releases and betas: builds of the BetaAlpha branch (`v2.4.1-beta.12`), and
+    /// tags with `-beta`, `-alpha` or `-rc`.
+    Beta,
+    /// Everything, including builds of the premade branch (`v2.4.1-nightly.57`).
+    Nightly,
+}
+impl Channel {
+    pub const ALL: [Channel; 3] = [Channel::Stable, Channel::Beta, Channel::Nightly];
+    pub fn label(self) -> &'static str {
+        match self {
+            Channel::Stable => "Stable",
+            Channel::Beta => "Beta",
+            Channel::Nightly => "Nightly",
+        }
+    }
+    pub fn about(self) -> &'static str {
+        match self {
+            Channel::Stable => "Tested releases. Recommended.",
+            Channel::Beta => "Beta and alpha versions: new features before they are released, which may still have rough edges.",
+            Channel::Nightly => "A build of the latest changes, made every time they are pushed. Expect bugs.",
+        }
+    }
+    /// Whether a release with this tag belongs to the channel.
+    fn takes(self, tag: &str, prerelease: bool) -> bool {
+        let pre = parse(tag).and_then(|v| v.pre);
+        let beta = match pre.as_deref().and_then(|p| p.first()) {
+            None => !prerelease,
+            Some(Ident::Text(t)) => ["alpha", "beta", "rc"].contains(&t.to_ascii_lowercase().as_str()),
+            Some(Ident::Num(_)) => false,
+        };
+        match self {
+            Channel::Stable => !prerelease && pre.is_none(),
+            Channel::Beta => beta || (pre.is_none() && !prerelease),
+            Channel::Nightly => true,
+        }
+    }
+}
+
 /// A newer release than the one running.
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -51,18 +102,59 @@ fn client(timeout: u64) -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder()
         // GitHub sends release downloads through a redirect to its file storage.
         .redirect(reqwest::redirect::Policy::limited(5))
-        .user_agent(concat!("Emerald/", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("Emerald/{VERSION}"))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(timeout))
         .build()?)
 }
-/// `2.1.3` or `v2.1.3` as numbers. Anything after a `-` (a pre-release tag) is ignored.
-fn parse(v: &str) -> Option<(u64, u64, u64)> {
+/// One dot-separated part of a pre-release tag: `beta`, `57`.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Ident {
+    // Numbers sort before words, as semantic versioning has it.
+    Num(u64),
+    Text(String),
+}
+#[derive(PartialEq, Eq, Debug)]
+struct Version {
+    nums: (u64, u64, u64),
+    /// `beta.1` in `2.4.0-beta.1`. A version without one is the release itself.
+    pre: Option<Vec<Ident>>,
+}
+impl Ord for Version {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        // 2.4.0-beta.1 < 2.4.0-beta.2 < 2.4.0-nightly.3 < 2.4.0.
+        self.nums.cmp(&o.nums).then_with(|| match (&self.pre, &o.pre) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(a), Some(b)) => a.cmp(b),
+        })
+    }
+}
+impl PartialOrd for Version {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+/// `2.1.3`, `v2.1.3` or `2.4.0-beta.1`. Build metadata after `+` is ignored.
+fn parse(v: &str) -> Option<Version> {
     let v = v.trim().trim_start_matches(['v', 'V']);
-    let v = v.split(['-', '+']).next()?;
-    let mut it = v.split('.').map(|p| p.parse::<u64>().ok());
-    let r = (it.next()??, it.next().unwrap_or(Some(0))?, it.next().unwrap_or(Some(0))?);
-    it.next().is_none().then_some(r)
+    let v = v.split('+').next()?;
+    let (core, pre) = match v.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (v, None),
+    };
+    let mut it = core.split('.').map(|p| p.parse::<u64>().ok());
+    let nums = (it.next()??, it.next().unwrap_or(Some(0))?, it.next().unwrap_or(Some(0))?);
+    if it.next().is_some() {
+        return None;
+    }
+    let pre = match pre {
+        Some(p) if !p.is_empty() => Some(p.split('.').map(|i| i.parse().map(Ident::Num).unwrap_or_else(|_| Ident::Text(i.to_owned()))).collect()),
+        Some(_) => return None,
+        None => None,
+    };
+    Some(Version { nums, pre })
 }
 /// Whether `candidate` is a later version than `current`.
 pub fn newer(current: &str, candidate: &str) -> bool {
@@ -83,35 +175,38 @@ fn installer_name() -> Option<&'static str> {
         None
     }
 }
-/// Ask GitHub for the latest release. `None` means this version is up to date.
+/// Ask GitHub for the latest release on `channel`. `None` means this version is up to date.
 /// `EMERALD_PRETEND_VERSION` makes the check act as that version, to try the update window.
-pub fn check() -> Result<Option<Release>> {
-    let current = std::env::var("EMERALD_PRETEND_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
-    check_at(RELEASES, &current)
+pub fn check(channel: Channel) -> Result<Option<Release>> {
+    let current = std::env::var("EMERALD_PRETEND_VERSION").unwrap_or_else(|_| VERSION.to_owned());
+    check_at(RELEASES, &current, channel)
 }
 /// The changes part of a release's notes, without the install text after it.
 fn changes_of(body: &str) -> Option<String> {
     let notes = body.split(NOTES_END).next().unwrap_or_default().trim();
     (!notes.is_empty() && !notes.starts_with(OLD_BOILERPLATE)).then(|| notes.to_owned())
 }
-fn check_at(url: &str, current: &str) -> Result<Option<Release>> {
+fn check_at(url: &str, current: &str, channel: Channel) -> Result<Option<Release>> {
     let list: Vec<GhRelease> = client(15)?
         .get(url)
         .header("Accept", "application/vnd.github+json")
         .send()?
         .error_for_status()?
         .json()?;
-    let mut newer_ones: Vec<GhRelease> = list.into_iter().filter(|r| !r.draft && !r.prerelease && newer(current, &r.tag_name)).collect();
-    newer_ones.sort_by_key(|r| std::cmp::Reverse(parse(&r.tag_name)));
+    let mut newer_ones: Vec<GhRelease> = list.into_iter().filter(|r| !r.draft && channel.takes(&r.tag_name, r.prerelease) && newer(current, &r.tag_name)).collect();
+    newer_ones.sort_by(|a, b| parse(&b.tag_name).cmp(&parse(&a.tag_name)));
     let mut newer_ones = newer_ones.into_iter();
     let Some(r) = newer_ones.next() else {
         return Ok(None);
     };
     let version = |tag: &str| tag.trim_start_matches(['v', 'V']).to_owned();
-    let changes = std::iter::once(&r)
-        .chain(newer_ones.as_slice())
-        .filter_map(|x| Some((version(&x.tag_name), changes_of(x.body.as_deref()?)?)))
-        .collect();
+    // Nightly builds of the same work share their notes: show those once.
+    let mut changes: Vec<(String, String)> = Vec::new();
+    for (v, notes) in std::iter::once(&r).chain(newer_ones.as_slice()).filter_map(|x| Some((version(&x.tag_name), changes_of(x.body.as_deref()?)?))) {
+        if !changes.iter().any(|(_, n)| *n == notes) {
+            changes.push((v, notes));
+        }
+    }
     let url_of = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
     Ok(Some(Release {
         version: version(&r.tag_name),
@@ -224,6 +319,30 @@ mod tests {
         assert!(!newer("2.1.3", "2.1.3-beta"));
     }
     #[test]
+    fn prereleases_come_before_their_release() {
+        assert!(newer("2.4.0-beta.1", "2.4.0-beta.2"));
+        assert!(newer("2.4.0-beta.9", "2.4.0-beta.10"));
+        assert!(newer("2.4.0-beta.2", "2.4.0"));
+        assert!(newer("2.3.1", "2.3.2-nightly.4"));
+        assert!(newer("2.3.2-nightly.4", "2.3.2-nightly.12"));
+        assert!(!newer("2.4.0", "2.4.0-nightly.99"));
+        assert!(!newer("2.4.0-rc.1", "2.4.0-beta.5"));
+    }
+    #[test]
+    fn channels_pick_their_releases() {
+        use Channel::*;
+        assert!(Stable.takes("v2.4.0", false));
+        assert!(!Stable.takes("v2.4.0-beta.1", true));
+        assert!(!Stable.takes("v2.4.0", true));
+        assert!(Beta.takes("v2.4.0", false));
+        assert!(Beta.takes("v2.4.0-beta.1", true));
+        assert!(Beta.takes("v2.4.0-RC.1", true));
+        assert!(!Beta.takes("v2.4.1-nightly.57", true));
+        assert!(Nightly.takes("v2.4.1-nightly.57", true));
+        assert!(Nightly.takes("v2.4.0-beta.1", true));
+        assert!(Nightly.takes("v2.4.0", false));
+    }
+    #[test]
     fn checksums_are_found_by_file_name() {
         let sums = "AB12  Emerald-Client_Windows_x64.msi\ncd34 *Emerald-Client_Linux_x64.deb\n";
         assert_eq!(expected_hash(sums, "Emerald-Client_Windows_x64.msi").as_deref(), Some("ab12"));
@@ -255,6 +374,7 @@ Install"),
             rel("v2.4.0", "- D"),
             rel("v2.2.5", "- B"),
             rel("v2.2.4", "- A"),
+            serde_json::json!({"tag_name": "v2.5.0-beta.1", "html_url": "p", "body": "- E", "prerelease": true}),
         ]);
         listener.set_nonblocking(true).unwrap();
         std::thread::spawn(move || {
@@ -263,10 +383,14 @@ Install"),
                 axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
             })
         });
-        let r = check_at(&format!("{base}/list"), "2.2.4").unwrap().expect("newer release");
+        let r = check_at(&format!("{base}/list"), "2.2.4", Channel::Stable).unwrap().expect("newer release");
         assert_eq!(r.version, "2.4.0");
         let got: Vec<_> = r.changes.iter().map(|(v, n)| (v.as_str(), n.as_str())).collect();
         assert_eq!(got, [("2.4.0", "- D"), ("2.3.0", "- C"), ("2.2.5", "- B")]);
+        let beta = check_at(&format!("{base}/list"), "2.2.4", Channel::Beta).unwrap().expect("newer beta");
+        assert_eq!(beta.version, "2.5.0-beta.1");
+        assert_eq!(beta.changes.len(), 4);
+        assert!(check_at(&format!("{base}/list"), "2.5.0-beta.1", Channel::Stable).unwrap().is_none());
     }
     #[test]
     fn downloads_are_verified() {
@@ -297,9 +421,9 @@ Install"),
                     axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(), app).await.unwrap();
                 })
             });
-            let r = check_at(&format!("{base}/latest"), "2.1.3").unwrap().expect("newer release");
+            let r = check_at(&format!("{base}/latest"), "2.1.3", Channel::Stable).unwrap().expect("newer release");
             assert_eq!(r.version, "99.0.0");
-            assert!(check_at(&format!("{base}/latest"), "99.0.0").unwrap().is_none());
+            assert!(check_at(&format!("{base}/latest"), "99.0.0", Channel::Stable).unwrap().is_none());
             if installer_name().is_none() {
                 return;
             }

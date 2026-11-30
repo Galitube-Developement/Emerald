@@ -272,6 +272,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "theme" => ico!("theme"),
         "keys" => ico!("keys"),
         "info" => ico!("info"),
+        "update" => ico!("update"),
         "note" => ico!("note"),
         "cmd" => ico!("cmd"),
         _ => ico!("panel"),
@@ -1410,6 +1411,9 @@ struct Prefs {
     /// The user turned off the automatic update check.
     #[serde(default)]
     no_update_check: bool,
+    /// Which releases are offered: stable only, or betas and nightly builds too.
+    #[serde(default)]
+    update_channel: update::Channel,
     /// A version the user chose to skip: it isn't offered again, a later one is.
     #[serde(default)]
     skip_version: Option<String>,
@@ -1568,6 +1572,7 @@ enum Section {
     Sync,
     Appearance,
     Vaults,
+    Updates,
     Shortcuts,
     About,
 }
@@ -2194,7 +2199,8 @@ impl Notebook {
     }
     // ------------------------------------------------------------ updates
     fn check_for_update(&mut self, ctx: &egui::Context, manual: bool) {
-        if self.update_check.is_some() {
+        // A check the user asks for replaces one that runs (perhaps on another channel).
+        if self.update_check.is_some() && !manual {
             return;
         }
         self.last_update_check = Some(Instant::now());
@@ -2202,8 +2208,9 @@ impl Notebook {
         let (tx, rx) = mpsc::channel();
         self.update_check = Some(rx);
         let ctx = ctx.clone();
+        let channel = self.prefs.update_channel;
         std::thread::spawn(move || {
-            let _ = tx.send(update::check());
+            let _ = tx.send(update::check(channel));
             ctx.request_repaint();
         });
     }
@@ -2226,7 +2233,7 @@ impl Notebook {
                     Ok(None) => {
                         self.update = None;
                         if self.update_manual {
-                            self.say(format!("Emerald {} is up to date", env!("CARGO_PKG_VERSION")));
+                            self.say(format!("Emerald {} is up to date", update::VERSION));
                         }
                     }
                     Err(e) => {
@@ -2276,7 +2283,7 @@ impl Notebook {
         let downloading = self.update_job.is_some();
         let (_, close) = dialog(ctx, "update", "Update available", 440., !downloading, |ui| {
             ui.heading(format!("Emerald {} is available", rel.version));
-            ui.label(muted(format!("You have version {}.", env!("CARGO_PKG_VERSION"))));
+            ui.label(muted(format!("You have version {}.", update::VERSION)));
             ui.add_space(8.);
             ui.label(egui::RichText::new("What's new").strong().color(p.text));
             if rel.changes.is_empty() {
@@ -2348,9 +2355,49 @@ impl Notebook {
             self.update_prompt = false;
         }
     }
-    fn about_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn about_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(format!("Emerald {}", update::VERSION)).strong());
+        if self.prefs.update_channel != update::Channel::Stable {
+            ui.label(muted(format!("{} channel", self.prefs.update_channel.label())));
+        }
+        ui.add_space(6.);
+        ui.label(muted("Markdown notes in plain files, synced with your own server."));
+        ui.add_space(6.);
+        if ui.button("Updates…").clicked() {
+            self.settings = Some(Section::Updates);
+        }
+    }
+    /// Settings › Updates: the release channel and the update check.
+    fn updates_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = pal();
-        ui.label(egui::RichText::new(format!("Emerald {}", env!("CARGO_PKG_VERSION"))).strong());
+        setting(ui, "Update channel", self.prefs.update_channel.about(), |ui| {
+            let before = self.prefs.update_channel;
+            egui::ComboBox::from_id_salt("update-channel").selected_text(before.label()).width(110.).show_ui(ui, |ui| {
+                for c in update::Channel::ALL {
+                    ui.selectable_value(&mut self.prefs.update_channel, c, c.label()).on_hover_text(c.about());
+                }
+            });
+            if self.prefs.update_channel != before {
+                save_json(prefs_file(), &self.prefs);
+                // What was found on the old channel may not belong to the new one.
+                self.update = None;
+                self.update_prompt = false;
+                self.check_for_update(ctx, true);
+            }
+        });
+        if self.prefs.update_channel == update::Channel::Stable && update::VERSION.contains('-') {
+            ui.label(egui::RichText::new(format!("You have a {} version. Emerald stays on it until a stable release is newer.", update::VERSION)).small().color(p.muted));
+            ui.add_space(6.);
+        }
+        setting(ui, "Check automatically", "Ask GitHub for a newer version at start and twice a day. Nothing about you or your notes is sent.", |ui| {
+            let mut auto = !self.prefs.no_update_check;
+            if toggle(ui, &mut auto).changed() {
+                self.prefs.no_update_check = !auto;
+                save_json(prefs_file(), &self.prefs);
+            }
+        });
+        ui.add_space(8.);
+        ui.label(egui::RichText::new(format!("You have Emerald {}.", update::VERSION)).strong());
         match &self.update {
             Some(rel) => {
                 ui.horizontal(|ui| {
@@ -2365,12 +2412,7 @@ impl Notebook {
             }
             None => {}
         }
-        ui.add_space(6.);
-        let mut auto = !self.prefs.no_update_check;
-        if ui.checkbox(&mut auto, "Check for updates automatically").on_hover_text("Asks GitHub for the latest release at start and twice a day. Nothing about you or your notes is sent.").changed() {
-            self.prefs.no_update_check = !auto;
-            save_json(prefs_file(), &self.prefs);
-        }
+        ui.add_space(4.);
         ui.horizontal(|ui| {
             let checking = self.update_check.is_some();
             if ui.add_enabled(!checking, egui::Button::new("Check now")).clicked() {
@@ -4467,6 +4509,7 @@ impl Notebook {
             "vault-import" => self.start_setup(SetupKind::Import),
             "vault-server" => self.start_setup(SetupKind::Server),
             "vaults" => self.settings = Some(Section::Vaults),
+            "updates" => self.settings = Some(Section::Updates),
             "trash" => self.trash = true,
             "tour" => self.tour = Some(0),
             "shortcuts" => self.settings = Some(Section::Shortcuts),
@@ -4511,6 +4554,7 @@ impl Notebook {
             ("Import a folder as a vault…".into(), "", "vault-import"),
             ("Open a vault from the server…".into(), "", "vault-server"),
             ("Manage vaults".into(), "", "vaults"),
+            ("Update settings (stable, beta or nightly)".into(), "", "updates"),
             ("Show trash".into(), "", "trash"),
             ("Show log".into(), "", "log"),
             ("Keyboard shortcuts".into(), "", "shortcuts"),
@@ -4724,6 +4768,7 @@ impl Notebook {
                         (Section::Sync, "sync", "Sync"),
                         (Section::Appearance, "theme", "Appearance"),
                         (Section::Vaults, "folder", "Vaults"),
+                        (Section::Updates, "update", "Updates"),
                         (Section::Shortcuts, "keys", "Shortcuts"),
                         (Section::About, "info", "About"),
                     ] {
@@ -4747,8 +4792,9 @@ impl Notebook {
                         Section::Sync => ("Sync", ""),
                         Section::Appearance => ("Appearance", "How Emerald and your notes look."),
                         Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
+                        Section::Updates => ("Updates", "Which versions Emerald offers you, and when it looks for them."),
                         Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
-                        Section::About => ("About", "Version and updates."),
+                        Section::About => ("About", "Version and where to learn more."),
                     };
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -4810,7 +4856,8 @@ impl Notebook {
                                 });
                             }
                             Section::Vaults => self.vaults_section(ui),
-                            Section::About => self.about_section(ui, ctx),
+                            Section::Updates => self.updates_section(ui, ctx),
+                            Section::About => self.about_section(ui),
                             Section::Shortcuts => {
                                 for (k, d) in [
                                     ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),
