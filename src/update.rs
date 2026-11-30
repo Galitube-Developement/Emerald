@@ -22,9 +22,10 @@ pub enum Channel {
     /// Releases from `main` only.
     #[default]
     Stable,
-    /// Stable releases and betas (`v2.4.0-beta.1`, also `-alpha` and `-rc`).
+    /// Stable releases and betas: builds of the BetaAlpha branch (`v2.4.1-beta.12`), and
+    /// tags with `-beta`, `-alpha` or `-rc`.
     Beta,
-    /// Everything, including a build of the latest commits (`v2.4.1-nightly.57`).
+    /// Everything, including builds of the premade branch (`v2.4.1-nightly.57`).
     Nightly,
 }
 impl Channel {
@@ -39,7 +40,7 @@ impl Channel {
     pub fn about(self) -> &'static str {
         match self {
             Channel::Stable => "Tested releases. Recommended.",
-            Channel::Beta => "New features before they are released, which may still have rough edges.",
+            Channel::Beta => "Beta and alpha versions: new features before they are released, which may still have rough edges.",
             Channel::Nightly => "A build of the latest changes, made every time they are pushed. Expect bugs.",
         }
     }

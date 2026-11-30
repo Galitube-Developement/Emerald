@@ -9,10 +9,10 @@ Write for people who use Emerald: one line per change, starting with what they w
 Collect changes under `## Unreleased` and rename that heading to the new version (for
 example `## 2.3.0`) in the commit that bumps the version.
 
-Pre-releases need no version bump. Every push to `premade` publishes a nightly build for the
-Nightly channel (the next version with `-nightly.<run>`; the five newest are kept). To
-publish a beta, push a tag such as `v2.4.0-beta.1`. Both take their notes from the version's
-section if there is one, else from `## Unreleased`.
+Each update channel has a branch: `main` is Stable, `BetaAlpha` is Beta, `premade` is
+Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premade` publishes
+the next version with `-beta.<run>` or `-nightly.<run>` (the five newest of each are kept),
+with notes from `## Unreleased`.
 
 ## Unreleased
 

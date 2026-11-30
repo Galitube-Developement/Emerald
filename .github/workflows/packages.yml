@@ -2,17 +2,16 @@ name: Build installers
 on:
   workflow_dispatch:
   push:
-    # main: stable releases. premade: nightly builds (pre-releases) for the Nightly channel.
-    branches: [main, premade]
+    # One branch per update channel: main is Stable, BetaAlpha is Beta, premade is Nightly.
+    branches: [main, BetaAlpha, premade]
     tags: ['v*']
 permissions:
   contents: read
 jobs:
   # A push to main releases the version in Cargo.toml when no tag for it exists yet.
-  # Pushing a v* tag by hand releases that tag; a tag with a pre-release part, such as
-  # v2.4.0-beta.1, becomes a pre-release for the Beta channel.
-  # Any other branch (premade) publishes a nightly build: the next version with
-  # -nightly.<run number>, as a pre-release for the Nightly channel.
+  # A push to BetaAlpha publishes a beta and a push to premade a nightly build: the next
+  # version with -beta.<run> or -nightly.<run>, as a pre-release for that channel.
+  # Pushing a v* tag by hand releases that tag (a pre-release if it has a "-" part).
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -37,14 +36,15 @@ jobs:
           fi
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
-            # A nightly build leads up to the next release: if this version is out already,
+            if [[ "$GITHUB_REF" == refs/heads/BetaAlpha ]]; then kind=beta; else kind=nightly; fi
+            # A pre-release leads up to the next release: if this version is out already,
             # it is a build of the next patch version.
             if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$version" >/dev/null 2>&1; then
               IFS=. read -r major minor patch <<< "${version%%-*}"
               version="$major.$minor.$((patch + 1))"
             fi
-            version="$version-nightly.$GITHUB_RUN_NUMBER"
-            echo "Publishing nightly build v$version."
+            version="$version-$kind.$GITHUB_RUN_NUMBER"
+            echo "Publishing $kind build v$version."
             echo "tag=v$version" >> "$GITHUB_OUTPUT"
             echo "version=$version" >> "$GITHUB_OUTPUT"
             echo "release=true" >> "$GITHUB_OUTPUT"
@@ -181,13 +181,15 @@ jobs:
           } > ../notes.md
           if [[ "$PRERELEASE" == true ]]; then kind=(--prerelease); else kind=(--latest); fi
           gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" "${kind[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes-file ../notes.md
-      - name: Keep only the five newest nightly builds
-        if: needs.version.outputs.prerelease == 'true' && contains(needs.version.outputs.tag, '-nightly.')
+      - name: Keep only the five newest builds of this channel
+        if: needs.version.outputs.prerelease == 'true' && github.ref_type == 'branch'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
+          kind=$(sed -E 's/.*-([a-z]+)\.[0-9]+$/\1/' <<< "$TAG")
           gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '[.[] | select(.tag_name | contains("-nightly."))] | sort_by(.created_at) | reverse | .[5:] | .[].tag_name' |
+            --jq "[.[] | select(.tag_name | test(\"-$kind\\\\.[0-9]+$\"))] | sort_by(.created_at) | reverse | .[5:] | .[].tag_name" |
             while read -r tag; do
               gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
             done
