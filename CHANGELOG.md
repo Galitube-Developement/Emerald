@@ -16,13 +16,15 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
-- Update channels, in the new **Settings › Updates**: stay on **Stable**, or try new features early on **Beta** or **Nightly** (a build of the latest changes).
 - Emerald looks the same in light and dark mode on Windows: a window that started in light mode used to lose Emerald's spacing and text sizes.
-
 - Background sync: after you close the last window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window until you open Emerald again. Turn it off in **Settings › System**.
 - Several windows in one Emerald: **Ctrl+Shift+N** opens another window on the same vault, and **Open a vault in a new window…** opens any vault beside the one you have. Opening a note that another window already shows brings that window forward instead of opening the note twice.
 - Emerald runs only once: starting it again brings the running Emerald forward (or opens the vault you asked for in a new window) instead of starting a second copy.
 - Start at login, in **Settings › System**: Emerald starts with your computer and syncs in the background, or opens its window if background sync is off.
+
+## 2.3.2
+
+- Update channels, in the new **Settings › Updates**: stay on **Stable**, or try new features early on **Beta** or **Nightly** (a build of the latest changes).
 
 ## 2.3.1
 
