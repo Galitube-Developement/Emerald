@@ -82,6 +82,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     };
     login::refresh();
+    // The tray icon stays for as long as Emerald runs.
+    #[cfg(windows)]
+    background::tray::show(inst.tx.clone(), inst.wake.clone());
     let first_run = vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
     let mut first = Some((first_run, args.verbose));
     let mut opens = if background { Vec::new() } else { vec![vault] };
@@ -539,6 +542,37 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
                 changed = true;
             }
         }
+    });
+    changed
+}
+/// Like `segmented`, but spanning the whole width: the choices share it equally, and their
+/// labels shorten with "…" when it gets narrow, so the row never wraps or overflows.
+fn segmented_fill<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let p = pal();
+    let mut changed = false;
+    if options.is_empty() {
+        return false;
+    }
+    egui::Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0_f32, p.line)).corner_radius(5).inner_margin(2).show(ui, |ui| {
+        let gap = 2.;
+        ui.spacing_mut().item_spacing.x = gap;
+        let n = options.len() as f32;
+        let w = ((ui.available_width() - gap * (n - 1.)) / n).floor().max(16.);
+        ui.horizontal(|ui| {
+            for (v, label) in options {
+                let on = *value == *v;
+                let b = egui::Button::new(egui::RichText::new(*label).color(if on { p.text } else { p.muted }))
+                    .truncate()
+                    .fill(if on { p.sel } else { Color32::TRANSPARENT })
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(4);
+                let r = ui.add_sized([w, 22.], b).on_hover_text(*label);
+                if r.clicked() && !on {
+                    *value = *v;
+                    changed = true;
+                }
+            }
+        });
     });
     changed
 }
@@ -3754,7 +3788,7 @@ impl Notebook {
                     ui.add_space(2.);
                     let before = self.side_tab;
                     if opts.len() > 1 {
-                        ui.horizontal_wrapped(|ui| segmented(ui, &mut self.side_tab, &opts));
+                        segmented_fill(ui, &mut self.side_tab, &opts);
                     }
                     if self.side_tab != before {
                         match self.side_tab {
@@ -4038,7 +4072,8 @@ impl Notebook {
                     }
                     ui.horizontal(|ui| {
                         let opts: Vec<(u8, &str)> = opts.iter().map(|(i, l)| (*i, l.as_str())).collect();
-                        ui.horizontal_wrapped(|ui| segmented(ui, &mut self.ctx_tab, &opts));
+                        let w = ui.available_width() - 34.;
+                        ui.allocate_ui(Vec2::new(w, 28.), |ui| segmented_fill(ui, &mut self.ctx_tab, &opts));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ib(ui, "close", "Hide this panel", false).clicked() {
                                 close_panel = true;

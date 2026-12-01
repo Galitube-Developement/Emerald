@@ -7,6 +7,9 @@ use super::*;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
+/// Background sync is running (no window is open). The tray icon's tooltip follows it.
+pub static RUNNING: AtomicBool = AtomicBool::new(false);
+
 /// Sync this often without any sign of a change, to catch servers that can't announce them.
 const EVERY: Duration = Duration::from_secs(60);
 
@@ -176,9 +179,7 @@ pub fn run(inst: &Instance) -> Option<Vec<Option<PathBuf>>> {
         threads.push(std::thread::spawn(move || worker(root, rx, wl)));
     }
 
-    #[cfg(windows)]
-    let tray = tray::show(inst.tx.clone());
-
+    RUNNING.store(true, Ordering::Relaxed);
     let rx = inst.rx.lock().unwrap();
     let opens = loop {
         match rx.recv() {
@@ -193,8 +194,7 @@ pub fn run(inst: &Instance) -> Option<Vec<Option<PathBuf>>> {
     };
     drop(rx);
 
-    #[cfg(windows)]
-    tray.store(true, Ordering::Relaxed);
+    RUNNING.store(false, Ordering::Relaxed);
     // Finish the passes that are running, then hand over.
     w.stop.store(true, Ordering::Relaxed);
     w.sync_now();
@@ -207,8 +207,9 @@ pub fn run(inst: &Instance) -> Option<Vec<Option<PathBuf>>> {
 }
 
 /// The icon in the Windows notification area, with a menu to open Emerald, sync or quit.
+/// It shows for as long as Emerald runs, with windows open or syncing in the background.
 #[cfg(windows)]
-mod tray {
+pub mod tray {
     use super::*;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -220,31 +221,42 @@ mod tray {
         tray_icon::Icon::from_rgba(img.into_raw(), w, h).ok()
     }
 
+    const OPEN_TIP: &str = "Emerald";
+    const BACKGROUND_TIP: &str = "Emerald is syncing in the background";
+
     /// Show the icon on a thread of its own (its window messages stay apart from those of
-    /// Emerald's windows) until the returned flag is set. Clicks become requests.
-    pub fn show(tx: mpsc::Sender<Request>) -> Arc<AtomicBool> {
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = done.clone();
+    /// Emerald's windows) until Emerald exits. Clicks become requests; `wake` wakes the
+    /// windows, while they are open, to handle them.
+    pub fn show(tx: mpsc::Sender<Request>, wake: Arc<Mutex<Option<egui::Context>>>) {
         std::thread::spawn(move || {
             let open = MenuItem::new("Open Emerald", true, None);
             let sync_now = MenuItem::new("Sync now", true, None);
             let quit = MenuItem::new("Quit Emerald", true, None);
             let menu = Menu::new();
             let _ = menu.append_items(&[&open, &sync_now, &PredefinedMenuItem::separator(), &quit]);
-            let tray = TrayIconBuilder::new().with_tooltip("Emerald is syncing in the background").with_menu(Box::new(menu)).with_menu_on_left_click(false);
+            let mut background = RUNNING.load(Ordering::Relaxed);
+            let tray = TrayIconBuilder::new().with_tooltip(if background { BACKGROUND_TIP } else { OPEN_TIP }).with_menu(Box::new(menu)).with_menu_on_left_click(false);
             let tray = match icon() {
                 Some(i) => tray.with_icon(i),
                 None => tray,
             };
-            let _tray = match tray.build() {
+            let tray = match tray.build() {
                 Ok(t) => t,
                 // No notification area (a locked-down desktop): keep syncing without an icon.
                 Err(e) => return log(format!("no tray icon: {e}")),
             };
-            // Clicks from an earlier icon in this process aren't meant for this one.
-            while MenuEvent::receiver().try_recv().is_ok() {}
-            while TrayIconEvent::receiver().try_recv().is_ok() {}
-            while !flag.load(Ordering::Relaxed) {
+            let send = |r: Request| {
+                let _ = tx.send(r);
+                if let Some(ctx) = wake.lock().unwrap().as_ref() {
+                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            };
+            loop {
+                let now = RUNNING.load(Ordering::Relaxed);
+                if now != background {
+                    background = now;
+                    let _ = tray.set_tooltip(Some(if now { BACKGROUND_TIP } else { OPEN_TIP }));
+                }
                 // Pump this thread's window messages: the icon and its menu live on them.
                 unsafe {
                     let mut msg: MSG = std::mem::zeroed();
@@ -263,16 +275,15 @@ mod tray {
                     } else {
                         continue;
                     };
-                    let _ = tx.send(r);
+                    send(r);
                 }
                 while let Ok(e) = TrayIconEvent::receiver().try_recv() {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                        let _ = tx.send(Request::Open(None, None));
+                        send(Request::Open(None, None));
                     }
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
         });
-        done
     }
 }

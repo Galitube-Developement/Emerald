@@ -27,6 +27,9 @@ with notes from `## Unreleased`.
 - Daily notes can use your own folder, date format and template.
 - Quick switcher: Ctrl+O opens a note by name; search moves to Ctrl+Shift+F (Ctrl+O searches again when the plugin is off).
 - Backlinks, Outgoing links, Outline, Graph view, Page preview, Files, Search, Tags view, Command palette and Sync are plugins too, so you can switch off what you don't use.
+- On Windows the Emerald icon stays in the notification area for as long as Emerald runs, not only during background sync. Its **Quit Emerald** closes every window.
+- The sidebar tabs (Files, Search, Tags, Bookmarks) and the side panel tabs fill their row and shorten to fit a narrow panel instead of wrapping onto a second line.
+- Emerald remembers its window size, position and whether it was maximized, after closing, restarting or updating.
 
 ## 2.3.2
 

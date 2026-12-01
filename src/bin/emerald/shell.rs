@@ -78,6 +78,42 @@ fn with_data<R>(ctx: &egui::Context, data: &mut IdTypeMap, f: impl FnOnce() -> R
     r
 }
 
+/// Where the first window was and how big, so it opens the same way next time (after a
+/// restart or an update too). In logical points, as the window system counts them.
+#[derive(serde::Serialize, serde::Deserialize, PartialEq, Clone, Copy, Default)]
+struct Geometry {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    maximized: bool,
+}
+fn geometry_file() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("window.json"))
+}
+/// The saved geometry, if there is one.
+fn saved_geometry() -> Option<Geometry> {
+    let g: Geometry = load_json(geometry_file());
+    (g != Geometry::default()).then_some(g)
+}
+impl Geometry {
+    /// Its size and place are usable (a window only ever maximized has none).
+    fn sized(&self) -> bool {
+        self.w >= 400. && self.h >= 300. && self.w < 20_000. && self.h < 20_000. && self.x.is_finite() && self.y.is_finite()
+    }
+}
+/// The first window's viewport: like the others, but where and as big as it was last time.
+fn root_viewport() -> ViewportBuilder {
+    let mut v = viewport();
+    if let Some(g) = saved_geometry() {
+        if g.sized() {
+            v = v.with_inner_size([g.w, g.h]).with_position([g.x, g.y]);
+        }
+        v = v.with_maximized(g.maximized);
+    }
+    v
+}
+
 /// The window's size, icon and app ID, for the first window and every later one.
 pub fn viewport() -> ViewportBuilder {
     // On Linux the app ID (Wayland app_id, X11 WM_CLASS) must match the installed
@@ -137,13 +173,16 @@ struct Shell {
     /// The window used last, which "open Emerald" without a vault brings forward.
     focused: ViewportId,
     root_title: String,
+    /// The first window's geometry as last saved, and since when it differs, unsaved.
+    geometry: Option<Geometry>,
+    moved: Option<Instant>,
 }
 
 /// Show windows until the last one closes: one for each of `opens` (`None` is the vault
 /// used last). `first` is (first run, open the log), for the first window Emerald shows.
 pub fn run(inst: &Instance, opens: Vec<Option<PathBuf>>, first: Option<(bool, bool)>) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: viewport(),
+        viewport: root_viewport(),
         vsync: VSYNC,
         // OpenGL flickers on some Windows drivers; DirectX via wgpu does not.
         #[cfg(windows)]
@@ -172,7 +211,7 @@ pub fn run(inst: &Instance, opens: Vec<Option<PathBuf>>, first: Option<(bool, bo
                     let _ = fs::write(flag, "");
                 }
             }
-            Ok(Box::new(Shell { wins: vec![Win::new(ViewportId::ROOT, nb)], next: 0, rx, pending: opens.collect(), focused: ViewportId::ROOT, root_title: String::new() }))
+            Ok(Box::new(Shell { wins: vec![Win::new(ViewportId::ROOT, nb)], next: 0, rx, pending: opens.collect(), focused: ViewportId::ROOT, root_title: String::new(), geometry: saved_geometry(), moved: None }))
         }),
     );
     *inst.wake.lock().unwrap() = None;
@@ -184,6 +223,37 @@ pub fn run(inst: &Instance, opens: Vec<Option<PathBuf>>, first: Option<(bool, bo
 }
 
 impl Shell {
+    /// Remember the first window's size and place, once it has stopped moving for a moment
+    /// (or right away when it closes), so dragging doesn't write the file every frame.
+    fn keep_geometry(&mut self, ctx: &egui::Context, closing: bool) {
+        let (outer, inner, maximized, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false))
+        });
+        if minimized {
+            return;
+        }
+        // egui's points grow with the zoom; the window system's don't.
+        let z = ctx.zoom_factor();
+        let now = match (outer, inner) {
+            // While maximized, keep the size to come back to and only note the state.
+            _ if maximized => self.geometry.map(|g| Geometry { maximized: true, ..g }).unwrap_or(Geometry { maximized: true, ..Default::default() }),
+            (Some(o), Some(i)) => Geometry { x: o.min.x * z, y: o.min.y * z, w: i.width() * z, h: i.height() * z, maximized: false },
+            _ => return,
+        };
+        if Some(now) == self.geometry {
+            self.moved = None;
+            return;
+        }
+        let since = *self.moved.get_or_insert_with(Instant::now);
+        if closing || since.elapsed() >= Duration::from_millis(500) {
+            save_json(geometry_file(), &now);
+            self.geometry = Some(now);
+            self.moved = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
     fn focus(&self, ctx: &egui::Context, id: ViewportId) {
         ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
@@ -239,7 +309,11 @@ impl eframe::App for Shell {
                     }
                     wake(ctx);
                 }
-                Request::Quit => {}
+                // The tray icon's "Quit Emerald": close every window and don't stay behind.
+                Request::Quit => {
+                    NO_BACKGROUND.store(true, Ordering::Relaxed);
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
             }
         }
         for p in opens {
@@ -289,6 +363,7 @@ impl eframe::App for Shell {
             }
             nb.closing
         };
+        self.keep_geometry(ctx, closing);
         if closing && (self.wins.len() == 1 || quitting) {
             // The last window closes and the window loop ends. On Windows a closed window is
             // only destroyed once the loop runs again, which background sync doesn't do: hide
