@@ -21,7 +21,8 @@ No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/editor.png" alt="Emerald editing a note, with the file tree on the left and backlinks on the right" width="900">
+  <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/editor-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/editor-dark.png"><img src="docs/screenshots/editor-dark.png" alt="Emerald editing a note, with the file tree on the left and backlinks on the right" width="900"></picture><br>
+  <sub>🌗 Emerald comes in a <b>dark</b> and a <b>light</b> theme, or follows your system (Settings › Appearance). These screenshots match your GitHub theme.</sub>
 </p>
 
 ---
@@ -65,24 +66,26 @@ Prefer to build it yourself? `cargo run --locked --bin emerald` works too.
 
 ## 📸 A quick tour
 
+Every screenshot comes in both themes: switch GitHub between light and dark mode to see the other one. In Emerald, pick **Dark**, **Light** or **System** under **Settings › Appearance**.
+
 <p align="center">
-  <img src="docs/screenshots/preview-beside.png" alt="The Markdown source and its rendered preview side by side" width="900"><br>
+  <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/preview-beside-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/preview-beside-dark.png"><img src="docs/screenshots/preview-beside-dark.png" alt="The Markdown source and its rendered preview side by side" width="900"></picture><br>
   <sub><b>Preview beside the editor.</b> Write Markdown on the left and see it rendered on the right (Ctrl+E).</sub>
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/graph.png" alt="Graph view of linked notes, coloured by folder" width="900"><br>
+  <picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/graph-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/graph-dark.png"><img src="docs/screenshots/graph-dark.png" alt="Graph view of linked notes, coloured by folder" width="900"></picture><br>
   <sub><b>Graph view.</b> Every note and link, coloured by folder (Ctrl+G).</sub>
 </p>
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/command-palette.png" alt="Command palette listing matching notes and commands"><br><sub><b>Command palette.</b> Jump to any note or run any command (Ctrl+P).</sub></td>
-    <td width="50%"><img src="docs/screenshots/search.png" alt="Search results with the matching text highlighted"><br><sub><b>Instant search.</b> Matches paths, text and tags, shown in context.</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/command-palette-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/command-palette-dark.png"><img src="docs/screenshots/command-palette-dark.png" alt="Command palette listing matching notes and commands"></picture><br><sub><b>Command palette.</b> Jump to any note or run any command (Ctrl+P).</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/search-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png"><img src="docs/screenshots/search-dark.png" alt="Search results with the matching text highlighted"></picture><br><sub><b>Instant search.</b> Matches paths, text and tags, shown in context.</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/tags.png" alt="Tags tab listing every tag with its note count"><br><sub><b>Tags.</b> Every <code>#tag</code> in the vault, with how many notes use it.</sub></td>
-    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings window on the Appearance section"><br><sub><b>Settings.</b> Sync, appearance, vaults, update channels and more.</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/tags-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/tags-dark.png"><img src="docs/screenshots/tags-dark.png" alt="Tags tab listing every tag with its note count"></picture><br><sub><b>Tags.</b> Every <code>#tag</code> in the vault, with how many notes use it.</sub></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png"><img src="docs/screenshots/settings-dark.png" alt="Settings window on the Appearance section"></picture><br><sub><b>Settings.</b> Sync, appearance, vaults, update channels and more.</sub></td>
   </tr>
 </table>
 
