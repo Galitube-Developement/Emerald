@@ -9,14 +9,20 @@
 A fast, native Markdown notebook written in Rust, plus an optional sync server you host yourself.
 No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 
-[![Latest release](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?color=2ecc71&label=release)](https://github.com/Galitube-Developement/Emerald/releases/latest)
+[![Stable](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?sort=semver&color=2ecc71&label=stable)](https://github.com/Galitube-Developement/Emerald/releases/latest)
+[![Beta](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?include_prereleases&sort=semver&filter=*-beta*&color=f0a73a&label=beta)](https://github.com/Galitube-Developement/Emerald/releases)
+[![Nightly](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?include_prereleases&sort=semver&filter=*-nightly*&color=8e44ad&label=nightly)](https://github.com/Galitube-Developement/Emerald/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ecc71)](LICENSE.md)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust)](https://www.rust-lang.org)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)
 
-[**⬇ Download**](#download) · [Features](#features) · [Shortcuts](#shortcuts) · [Self-host sync](#self-host) · [Build from source](#build)
+[**⬇ Download**](#download) · [Tour](#tour) · [Features](#features) · [Shortcuts](#shortcuts) · [Self-host sync](#self-host) · [Build from source](#build)
 
 </div>
+
+<p align="center">
+  <img src="docs/screenshots/editor.png" alt="Emerald editing a note, with the file tree on the left and backlinks on the right" width="900">
+</p>
 
 ---
 
@@ -25,7 +31,7 @@ No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 | | |
 |:--|:--|
 | 📦 **~5 MB** | Client installer. The sync server is about 1 MB. |
-| 🦀 **~3,200 lines** | of Rust for the client, server and sync engine combined. |
+| 🦀 **~8,000 lines** | of Rust for the client, server and sync engine combined. |
 | 🖥️ **5 installers** | MSI, macOS DMG (Apple Silicon and Intel), Debian `.deb` and Flatpak. |
 | 📝 **100% plain Markdown** | Every note is an ordinary `.md` file. Open it with any editor. |
 | 🔒 **0 accounts, 0 telemetry** | Nothing leaves your machine unless you point it at your own server. |
@@ -52,6 +58,33 @@ Grab the latest build for your platform from the [releases page](https://github.
 Checksums are in [`SHA256SUMS`](https://github.com/Galitube-Developement/Emerald/releases/latest/download/SHA256SUMS). Packages are currently unsigned, so your OS may ask you to confirm the first launch.
 
 Prefer to build it yourself? `cargo run --locked --bin emerald` works too.
+
+---
+
+<a id="tour"></a>
+
+## 📸 A quick tour
+
+<p align="center">
+  <img src="docs/screenshots/preview-beside.png" alt="The Markdown source and its rendered preview side by side" width="900"><br>
+  <sub><b>Preview beside the editor.</b> Write Markdown on the left and see it rendered on the right (Ctrl+E).</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/graph.png" alt="Graph view of linked notes, coloured by folder" width="900"><br>
+  <sub><b>Graph view.</b> Every note and link, coloured by folder (Ctrl+G).</sub>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/command-palette.png" alt="Command palette listing matching notes and commands"><br><sub><b>Command palette.</b> Jump to any note or run any command (Ctrl+P).</sub></td>
+    <td width="50%"><img src="docs/screenshots/search.png" alt="Search results with the matching text highlighted"><br><sub><b>Instant search.</b> Matches paths, text and tags, shown in context.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/tags.png" alt="Tags tab listing every tag with its note count"><br><sub><b>Tags.</b> Every <code>#tag</code> in the vault, with how many notes use it.</sub></td>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings window on the Appearance section"><br><sub><b>Settings.</b> Sync, appearance, vaults, update channels and more.</sub></td>
+  </tr>
+</table>
 
 ---
 
