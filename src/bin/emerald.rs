@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use emerald::{atomic, digest, index, sync, target, update, Index, Vault};
 use notify::Watcher;
+use plugins::{Plugin, PluginPrefs};
 use std::{
     collections::BTreeMap,
     fs,
@@ -15,6 +16,8 @@ use std::{
     },
     time::{Duration, Instant, SystemTime},
 };
+#[path = "emerald/plugins.rs"]
+mod plugins;
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
 /// While the user stays away, sync this often to pick up changes from other computers.
@@ -275,6 +278,10 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "update" => ico!("update"),
         "note" => ico!("note"),
         "cmd" => ico!("cmd"),
+        "plug" => ico!("plug"),
+        "star" => ico!("star"),
+        "starred" => ico!("starred"),
+        "slides" => ico!("slides"),
         _ => ico!("panel"),
     }
 }
@@ -1429,6 +1436,9 @@ struct Prefs {
     /// This computer serves vaults to the other devices while Emerald is open.
     #[serde(default)]
     host: Option<HostPrefs>,
+    /// Which core plugins are on, and their options (Settings › Plugins).
+    #[serde(default)]
+    plugins: PluginPrefs,
 }
 /// Settings of the server built into the app ("This computer is the server").
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
@@ -1533,6 +1543,33 @@ struct Session {
     /// Notes opened most recently, newest first, for the command palette.
     #[serde(default)]
     recent: Vec<String>,
+    /// Bookmarked notes, in the order they were added.
+    #[serde(default)]
+    bookmarks: Vec<String>,
+    /// Saved layouts, by name.
+    #[serde(default)]
+    workspaces: BTreeMap<String, Workspace>,
+}
+/// A saved layout: open tabs, the active one, and which panels show.
+#[derive(serde::Serialize, serde::Deserialize, Default, PartialEq, Clone)]
+struct Workspace {
+    tabs: Vec<String>,
+    active: String,
+    sidebar: bool,
+    hide_links: bool,
+}
+/// What the command palette lists.
+#[derive(Default, PartialEq, Clone, Copy)]
+enum PalMode {
+    /// Notes and commands.
+    #[default]
+    All,
+    /// Notes only (the quick switcher).
+    Notes,
+    /// Notes in the templates folder, to insert one.
+    Template,
+    /// Notes to merge the open one into.
+    Merge,
 }
 fn config_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Emerald"))
@@ -1574,6 +1611,7 @@ enum Section {
     Vaults,
     Updates,
     Shortcuts,
+    Plugins,
     About,
 }
 #[derive(PartialEq, Clone, Copy)]
@@ -1637,6 +1675,8 @@ struct RemoveVault {
 type TestResult = (String, Option<Vec<String>>);
 /// A redeemed pairing code: the server token and the server's vaults, if it listed them.
 type Paired = (String, Option<Vec<String>>);
+/// The File recovery window: the snapshots (time, file), the chosen one, and its text.
+type Recovery = (Vec<(u64, PathBuf)>, usize, String);
 #[derive(PartialEq)]
 enum SyncState {
     Off,
@@ -1935,6 +1975,30 @@ struct Notebook {
     gfilter: String,
     glocal: bool,
     glabels: bool,
+    // plugins
+    pal_mode: PalMode,
+    bookmarks: Vec<String>,
+    workspaces: BTreeMap<String, Workspace>,
+    /// The `/command` being typed in the editor: where its `/` is, and the text after it.
+    slash: Option<(usize, String)>,
+    slash_sel: usize,
+    /// The slide shown while presenting the open note.
+    slide: Option<usize>,
+    /// The File recovery window: the open note's snapshots, the chosen one and its text.
+    recovery: Option<Recovery>,
+    /// Naming the note that "Extract selection" creates: (name, selected range).
+    extract: Option<(String, (usize, usize))>,
+    /// Naming a workspace to save.
+    ws_name: Option<String>,
+    /// Settings › Plugins: the search text and the plugin whose options are open.
+    plugin_query: String,
+    plugin_open: Option<Plugin>,
+    /// The editor widget's id, to move its cursor from outside it.
+    editor_id: Option<egui::Id>,
+    /// Put the editor's cursor here (a char index) the next time it shows.
+    cursor_to: Option<usize>,
+    /// When each note was last snapshotted in this run, so saves don't list the disk each time.
+    snapped: BTreeMap<String, Instant>,
     // misc
     prefs: Prefs,
     light: Option<bool>,
@@ -2049,6 +2113,20 @@ impl Notebook {
             gfilter: String::new(),
             glocal: false,
             glabels: true,
+            pal_mode: PalMode::All,
+            bookmarks: Vec::new(),
+            workspaces: BTreeMap::new(),
+            slash: None,
+            slash_sel: 0,
+            slide: None,
+            recovery: None,
+            extract: None,
+            ws_name: None,
+            plugin_query: String::new(),
+            plugin_open: None,
+            editor_id: None,
+            cursor_to: None,
+            snapped: BTreeMap::new(),
             prefs,
             light: None,
             saved_session: Session::default(),
@@ -2067,6 +2145,8 @@ impl Notebook {
             app.hide_links = session.hide_links;
             app.closed = session.closed.clone();
             app.recent = session.recent.clone();
+            app.bookmarks = session.bookmarks.clone();
+            app.workspaces = session.workspaces.clone();
             app.tabs = session.tabs.iter().filter(|t| app.notes.contains_key(*t)).cloned().collect();
             let active = if app.tabs.contains(&session.active) { Some(session.active.clone()) } else { app.tabs.last().cloned() };
             if let Some(a) = active {
@@ -2094,7 +2174,13 @@ impl Notebook {
             hide_links: self.hide_links,
             closed: self.closed.clone(),
             recent: self.recent.clone(),
+            bookmarks: self.bookmarks.clone(),
+            workspaces: self.workspaces.clone(),
         }
+    }
+    /// The plugin is switched on.
+    fn on(&self, p: Plugin) -> bool {
+        self.prefs.plugins.is_on(p)
     }
     fn say(&mut self, m: impl Into<String>) {
         self.status = m.into();
@@ -2546,7 +2632,7 @@ impl Notebook {
         if let Some(t) = self.times.remove(&old) {
             self.times.insert(to.clone(), t);
         }
-        for t in self.tabs.iter_mut().chain(self.recent.iter_mut()) {
+        for t in self.tabs.iter_mut().chain(self.recent.iter_mut()).chain(self.bookmarks.iter_mut()) {
             if *t == old {
                 *t = to.clone()
             }
@@ -2574,6 +2660,15 @@ impl Notebook {
             return Ok(());
         }
         let path = self.checked_path()?;
+        // Keep the version about to be overwritten, at most once every few minutes.
+        if self.on(Plugin::FileRecovery) {
+            let every = Duration::from_secs(60 * u64::from(self.prefs.plugins.recovery_minutes.max(1)));
+            if self.snapped.get(&self.doc.name).is_none_or(|t| t.elapsed() >= every) {
+                if let Some(old) = self.notes.get(&self.doc.name).filter(|t| !t.trim().is_empty()).cloned() {
+                    self.snapshot_note(&old, every);
+                }
+            }
+        }
         atomic(&path, self.doc.text.as_bytes())?;
         if let Some(t) = file_times(&path) {
             self.times.insert(self.doc.name.clone(), t);
@@ -2669,7 +2764,36 @@ impl Notebook {
     }
     /// The context panel shows when a note is open and has links or an outline to show.
     fn context_visible(&self, backlinks: &[String]) -> bool {
-        !self.doc.name.is_empty() && !self.hide_links && self.view != View::Graph && (!backlinks.is_empty() || !unique_raw_links(&self.doc.text).is_empty() || self.doc.text.lines().filter(|l| heading(l).is_some()).count() >= 2)
+        !self.doc.name.is_empty() && !self.hide_links && self.view != View::Graph && self.slide.is_none() && {
+            let text = &self.doc.text;
+            (self.on(Plugin::Backlinks) && !backlinks.is_empty())
+                || (self.on(Plugin::OutgoingLinks) && !unique_raw_links(text).is_empty())
+                || (self.on(Plugin::Outline) && text.lines().filter(|l| heading(l).is_some()).count() >= 2)
+                || (self.on(Plugin::Footnotes) && text.contains("[^") && !plugins::footnotes(text).is_empty())
+                || (self.on(Plugin::Properties) && text.starts_with("---") && !plugins::properties(text).is_empty())
+        }
+    }
+    /// The side panel's tabs whose plugins are on: (id, label).
+    fn context_tabs(&self, backlinks: usize) -> Vec<(u8, String)> {
+        let mut v = Vec::new();
+        if self.on(Plugin::Backlinks) {
+            v.push((0, format!("Links {backlinks}")));
+        } else if self.on(Plugin::OutgoingLinks) {
+            v.push((0, "Links".to_owned()));
+        }
+        if self.on(Plugin::Outline) {
+            v.push((1, "Outline".to_owned()));
+        }
+        if self.on(Plugin::Graph) {
+            v.push((2, "Graph".to_owned()));
+        }
+        if self.on(Plugin::Footnotes) {
+            v.push((3, "Footnotes".to_owned()));
+        }
+        if self.on(Plugin::Properties) && self.doc.text.starts_with("---") {
+            v.push((4, "Properties".to_owned()));
+        }
+        v
     }
     /// Notes linking here, each with the sentence the link sits in, then notes linked from here.
     fn links_tab(&mut self, ui: &mut egui::Ui, backlinks: &[String], act: &mut Option<Act>) {
@@ -2677,8 +2801,11 @@ impl Notebook {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         let shift = ui.input(|i| i.modifiers.shift);
         let me = self.doc.name.clone();
-        ui.label(egui::RichText::new(format!("Linked from ({})", backlinks.len())).strong().color(p.muted));
-        if backlinks.is_empty() {
+        let show_back = self.on(Plugin::Backlinks);
+        if show_back {
+            ui.label(egui::RichText::new(format!("Linked from ({})", backlinks.len())).strong().color(p.muted));
+        }
+        if show_back && backlinks.is_empty() {
             ui.label(muted(format!("No notes link here yet. Type [[{}]] in another note.", leaf(&me))).small());
         }
         // Folders with many backlinks (daily notes, meetings) fold into one row.
@@ -2713,7 +2840,7 @@ impl Notebook {
             }
         }
         drop(idx);
-        let outgoing = unique_raw_links(&self.doc.text);
+        let outgoing = if self.on(Plugin::OutgoingLinks) { unique_raw_links(&self.doc.text) } else { Vec::new() };
         if !outgoing.is_empty() {
             ui.add_space(12.);
             ui.label(egui::RichText::new(format!("Links to ({})", outgoing.len())).strong().color(p.muted));
@@ -2948,7 +3075,7 @@ impl Notebook {
     /// Save the open note, then sync it right away (Ctrl+S, "Save now").
     fn save_and_sync(&mut self, ctx: &egui::Context) -> Result<()> {
         self.save()?;
-        if self.sync_state != SyncState::Off {
+        if self.sync_state != SyncState::Off && self.on(Plugin::Sync) {
             self.sync(ctx)?;
         }
         Ok(())
@@ -3219,7 +3346,7 @@ impl eframe::App for Notebook {
         }
         self.watch(ctx);
         self.updates(ctx);
-        if self.remote_rx.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) && self.sync_state != SyncState::Off {
+        if self.remote_rx.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) && self.sync_state != SyncState::Off && self.on(Plugin::Sync) {
             // Another client changed the server vault: fetch it now, even mid-typing.
             self.sync_wanted = true;
         }
@@ -3267,7 +3394,7 @@ impl eframe::App for Notebook {
                 soon(SETTLE - t.elapsed());
             }
         }
-        if self.sync_state != SyncState::Off && !busy {
+        if self.sync_state != SyncState::Off && !busy && self.on(Plugin::Sync) {
             let error = matches!(self.sync_state, SyncState::Error(_));
             let since = self.last_auto_sync.elapsed();
             let every = if error { ERROR_SYNC } else { IDLE_SYNC };
@@ -3296,12 +3423,16 @@ impl eframe::App for Notebook {
         let mut result: Result<()> = Ok(());
         let mut act: Option<Act> = None;
         let mut want_new: Option<String> = None;
+        let mut want_daily = false;
+        if !self.on(Plugin::Search) {
+            self.query.clear();
+        }
 
         // ---------------- shortcuts
-        let (k_new, k_find, k_graph, k_close, k_pal, k_save) = ctx.input_mut(|i| {
+        let (k_new, k_open, k_graph, k_close, k_pal, k_save) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::N),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::O) || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::G),
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::W),
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::P) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::K),
@@ -3309,6 +3440,12 @@ impl eframe::App for Notebook {
             )
         });
         let k_link = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::L));
+        let k_search = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F));
+        // Ctrl+O is the quick switcher when that plugin is on, search otherwise.
+        let k_find = k_search || (k_open && !self.on(Plugin::QuickSwitcher));
+        if k_open && self.on(Plugin::QuickSwitcher) {
+            self.open_palette(PalMode::Notes);
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) && !self.doc.name.is_empty() && self.view != View::Graph {
             self.toggle_side_preview();
         }
@@ -3354,19 +3491,21 @@ impl eframe::App for Notebook {
             let z = if zreset { 1. } else if zin { ctx.zoom_factor() + 0.1 } else { ctx.zoom_factor() - 0.1 };
             ctx.set_zoom_factor(z.clamp(0.7, 2.0));
         }
-        if k_pal {
-            self.palette = !self.palette;
-            self.pal_query.clear();
-            self.pal_sel = 0;
+        if k_pal && self.on(Plugin::CommandPalette) {
+            if self.palette && self.pal_mode == PalMode::All {
+                self.palette = false;
+            } else {
+                self.open_palette(PalMode::All);
+            }
         }
         if k_new {
             want_new = Some(String::new());
         }
-        if k_find {
+        if k_find && self.on(Plugin::Search) {
             self.sidebar = true;
             self.focus_search = true
         }
-        if k_graph {
+        if k_graph && self.on(Plugin::Graph) {
             self.view = if self.view == View::Graph { View::Edit } else { View::Graph }
         }
         if k_save {
@@ -3393,14 +3532,16 @@ impl eframe::App for Notebook {
                     // Laid out right to left so the clear button takes its space first and
                     // the field fills the rest; sizing the field from a guessed button
                     // width made the panel grow a little every frame.
-                    ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let search_on = self.on(Plugin::Search);
+                    let search_hint = if self.on(Plugin::QuickSwitcher) { "Search notes   Ctrl+Shift+F" } else { "Search notes   Ctrl+O" };
+                    if search_on { ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !self.query.is_empty() && ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Clear search").clicked() {
                             self.query.clear();
                         }
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.query)
                                 .id(egui::Id::new("search"))
-                                .hint_text(muted("Search notes   Ctrl+O"))
+                                .hint_text(muted(search_hint))
                                 .margin(egui::Margin::symmetric(8, 5))
                                 .desired_width(ui.available_width()),
                         );
@@ -3416,7 +3557,7 @@ impl eframe::App for Notebook {
                                 act = Some(Act::Open(n.0.clone()))
                             }
                         }
-                    }));
+                    })); }
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
                         if primary(ui, "+ New note").on_hover_text("Ctrl+N").clicked() {
@@ -3496,12 +3637,24 @@ impl eframe::App for Notebook {
                     } else if q.is_empty() && self.side_tab == 1 {
                         self.side_tab = 0;
                     }
+                    // Only the tabs whose plugins are on.
+                    let mut opts: Vec<(u8, &str)> = Vec::new();
+                    for (id, plugin, label) in [(0, Plugin::Files, "Files"), (1, Plugin::Search, "Search"), (2, Plugin::TagsView, "Tags"), (3, Plugin::Bookmarks, "Bookmarks")] {
+                        if self.on(plugin) {
+                            opts.push((id, label));
+                        }
+                    }
+                    if !opts.iter().any(|o| o.0 == self.side_tab) {
+                        self.side_tab = opts.first().map_or(0, |o| o.0);
+                    }
                     ui.add_space(2.);
                     let before = self.side_tab;
-                    ui.horizontal(|ui| segmented(ui, &mut self.side_tab, &[(0, "Files"), (1, "Search"), (2, "Tags")]));
+                    if opts.len() > 1 {
+                        ui.horizontal_wrapped(|ui| segmented(ui, &mut self.side_tab, &opts));
+                    }
                     if self.side_tab != before {
                         match self.side_tab {
-                            0 => self.query.clear(),
+                            0 | 3 => self.query.clear(),
                             1 => self.focus_search = true,
                             _ => {}
                         }
@@ -3509,6 +3662,35 @@ impl eframe::App for Notebook {
                     ui.add_space(4.);
                     let list_h = (ui.available_height() - 40.).max(80.);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+                        if opts.is_empty() {
+                            ui.add_space(8.);
+                            ui.label(muted("Files, Search, Tags and Bookmarks are off. Turn them on in Settings › Plugins."));
+                            return;
+                        }
+                        if self.side_tab == 3 {
+                            let marks: Vec<String> = self.bookmarks.iter().filter(|b| self.notes.contains_key(*b) || **b == self.doc.name).cloned().collect();
+                            if marks.is_empty() {
+                                ui.add_space(8.);
+                                ui.label(muted("No bookmarks yet. Click the star at the top of a note to add it here."));
+                            }
+                            let mut drop: Option<String> = None;
+                            for b in marks {
+                                let r = ui.selectable_label(b == self.doc.name, leaf(&b)).on_hover_text(stem(&b));
+                                if r.clicked() {
+                                    act = Some(Act::Open(b.clone()));
+                                }
+                                r.context_menu(|ui| {
+                                    if ui.button("Remove bookmark").clicked() {
+                                        drop = Some(b.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
+                            if let Some(b) = drop {
+                                self.bookmarks.retain(|x| *x != b);
+                            }
+                            return;
+                        }
                         if self.side_tab == 2 {
                             let mut counts: BTreeMap<String, usize> = BTreeMap::new();
                             for t in self.notes.values() {
@@ -3529,6 +3711,11 @@ impl eframe::App for Notebook {
                                     ui.label(muted(n.to_string()).small());
                                 });
                             }
+                            return;
+                        }
+                        if q.is_empty() && self.side_tab != 0 {
+                            ui.add_space(8.);
+                            ui.label(muted("Type above to search all notes."));
                             return;
                         }
                         if q.is_empty() {
@@ -3626,16 +3813,18 @@ impl eframe::App for Notebook {
                     let bar = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.;
                         let graph = self.view == View::Graph;
-                        if labeled(ui, "today", "Today", "Open today's daily note", false).clicked() {
-                            act = Some(Act::Open(format!("Daily/{}.md", chrono::Local::now().date_naive())));
+                        if self.on(Plugin::DailyNotes) && labeled(ui, "today", "Today", "Open today's daily note", false).clicked() {
+                            want_daily = true;
                         }
-                        if labeled(ui, "graph", "Graph", "Graph of all notes (Ctrl+G)", graph).clicked() {
+                        if self.on(Plugin::Graph) && labeled(ui, "graph", "Graph", "Graph of all notes (Ctrl+G)", graph).clicked() {
                             self.view = if graph { View::Edit } else { View::Graph };
                         }
-                        if labeled(ui, "pal", "Commands", "Find a note or run any command (Ctrl+K)", self.palette).clicked() {
-                            self.palette = !self.palette;
-                            self.pal_query.clear();
-                            self.pal_sel = 0;
+                        if self.on(Plugin::CommandPalette) && labeled(ui, "pal", "Commands", "Find a note or run any command (Ctrl+K)", self.palette).clicked() {
+                            if self.palette {
+                                self.palette = false;
+                            } else {
+                                self.open_palette(PalMode::All);
+                            }
                         }
                     });
                     self.tour_rects[0] = Some(bar.response.rect);
@@ -3644,7 +3833,8 @@ impl eframe::App for Notebook {
         }
 
         // ---------------- linked-from panel
-        let backlinks = if self.doc.name.is_empty() { Vec::new() } else { self.backlinks_of(&self.doc.name) };
+        // Finding backlinks reads every note, so it only runs while the plugin is on.
+        let backlinks = if self.doc.name.is_empty() || !self.on(Plugin::Backlinks) { Vec::new() } else { self.backlinks_of(&self.doc.name) };
         if let Some(pk) = self.peek.clone() {
             let shift = ctx.input(|i| i.modifiers.shift);
             egui::SidePanel::right("peek")
@@ -3738,10 +3928,13 @@ impl eframe::App for Notebook {
                 .width_range(200.0..=420.)
                 .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(12, 10)))
                 .show(ctx, |ui| {
+                    let opts = self.context_tabs(backlinks.len());
+                    if !opts.iter().any(|o| o.0 == self.ctx_tab) {
+                        self.ctx_tab = opts.first().map_or(0, |o| o.0);
+                    }
                     ui.horizontal(|ui| {
-                        let links = format!("Links {}", backlinks.len());
-                        let opts = [(0u8, links.as_str()), (1, "Outline"), (2, "Graph")];
-                        segmented(ui, &mut self.ctx_tab, &opts);
+                        let opts: Vec<(u8, &str)> = opts.iter().map(|(i, l)| (*i, l.as_str())).collect();
+                        ui.horizontal_wrapped(|ui| segmented(ui, &mut self.ctx_tab, &opts));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ib(ui, "close", "Hide this panel", false).clicked() {
                                 close_panel = true;
@@ -3752,6 +3945,8 @@ impl eframe::App for Notebook {
                     egui::ScrollArea::vertical().id_salt("context").auto_shrink([false, false]).show(ui, |ui| match self.ctx_tab {
                         1 => self.outline_tab(ui, &mut act),
                         2 => self.local_graph(ui, &backlinks, &mut act),
+                        3 => self.footnotes_tab(ui),
+                        4 => self.properties_tab(ui),
                         _ => self.links_tab(ui, &backlinks, &mut act),
                     });
                 });
@@ -3814,7 +4009,9 @@ impl eframe::App for Notebook {
                                 self.update_prompt = true;
                             }
                         }
+                        let sync_on = self.on(Plugin::Sync);
                         let (txt, col, tip) = match &self.sync_state {
+                            _ if !sync_on => ("Sync off".to_owned(), p.muted, "The Sync plugin is off. Click to turn it on in Settings › Plugins".to_owned()),
                             // A conflict needs a decision, so it replaces the reassuring green.
                             _ if nconf > 0 => (format!("⚠ {}: review", plural(nconf, "conflict")), p.amber, "Both sides edited the same note. Click to compare and choose.".to_owned()),
                             SyncState::Off => ("Sync off".to_owned(), p.muted, "Click to set up sync".to_owned()),
@@ -3832,12 +4029,17 @@ impl eframe::App for Notebook {
                         if r.clicked() {
                             // One conflict opens straight into the comparison.
                             match self.conflicts().as_slice() {
+                                _ if !sync_on => self.settings = Some(Section::Plugins),
                                 [one] => self.compare = Some(one.clone()),
                                 _ => self.settings = Some(Section::Sync),
                             }
                         }
                         if self.sync_state == SyncState::Idle && self.last_sync.is_some() {
                             ctx.request_repaint_after(Duration::from_secs(10));
+                        }
+                        if self.on(Plugin::WordCount) && !self.doc.name.is_empty() {
+                            let (w, c) = plugins::word_count(strip_front_matter(&self.doc.text));
+                            ui.label(egui::RichText::new(format!("{} · {}", plural(w, "word"), plural(c, "character"))).size(12.5).color(p.muted));
                         }
                     });
                 });
@@ -3870,6 +4072,13 @@ impl eframe::App for Notebook {
                         act = Some(if full { Act::Jump(n, None) } else { Act::Peek(n, None) })
                     }
                     return;
+                }
+                if let Some(i) = self.slide {
+                    if !self.doc.name.is_empty() && self.on(Plugin::Slides) {
+                        self.slides_view(ui, i);
+                        return;
+                    }
+                    self.slide = None;
                 }
                 // Tabs scroll sideways instead of pushing the rest of the window.
                 let mut close: Option<String> = None;
@@ -3927,14 +4136,17 @@ impl eframe::App for Notebook {
                         if b(ui, "new", "New note", "Ctrl+N") {
                             want_new = Some(String::new());
                         }
-                        if b(ui, "search", "Search notes", "Ctrl+O") {
+                        if self.on(Plugin::QuickSwitcher) && b(ui, "note", "Open a note", "Ctrl+O") {
+                            self.open_palette(PalMode::Notes);
+                        }
+                        if self.on(Plugin::Search) && b(ui, "search", "Search notes", if self.on(Plugin::QuickSwitcher) { "Ctrl+Shift+F" } else { "Ctrl+O" }) {
                             self.sidebar = true;
                             self.focus_search = true
                         }
-                        if b(ui, "today", "Today's daily note", "") {
-                            act = Some(Act::Open(format!("Daily/{}.md", chrono::Local::now().date_naive())))
+                        if self.on(Plugin::DailyNotes) && b(ui, "today", "Today's daily note", "") {
+                            want_daily = true;
                         }
-                        if b(ui, "graph", "Graph view", "Ctrl+G") {
+                        if self.on(Plugin::Graph) && b(ui, "graph", "Graph view", "Ctrl+G") {
                             self.view = View::Graph
                         }
                     });
@@ -4038,6 +4250,29 @@ impl eframe::App for Notebook {
                                     act = Some(Act::Duplicate(self.doc.name.clone()));
                                     ui.close_menu();
                                 }
+                                if self.on(Plugin::Templates) && ui.button("Insert template…").clicked() {
+                                    self.open_palette(PalMode::Template);
+                                    ui.close_menu();
+                                }
+                                if self.on(Plugin::NoteComposer) {
+                                    let sel = self.last_sel.filter(|(a, b)| a != b);
+                                    if ui.add_enabled(sel.is_some(), egui::Button::new("Extract selection to new note…")).on_disabled_hover_text("Select some text in the note first").clicked() {
+                                        self.extract = sel.map(|s| (String::new(), s));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Merge into another note…").clicked() {
+                                        self.open_palette(PalMode::Merge);
+                                        ui.close_menu();
+                                    }
+                                }
+                                if self.on(Plugin::Slides) && ui.button("Present as slides").on_hover_text("Separate slides with a line holding only ---").clicked() {
+                                    self.slide = Some(0);
+                                    ui.close_menu();
+                                }
+                                if self.on(Plugin::FileRecovery) && ui.button("Recover an earlier version…").clicked() {
+                                    self.open_recovery();
+                                    ui.close_menu();
+                                }
                                 if ui.button(if self.view == View::Preview { "Edit" } else { "Reading view" }).on_hover_text("Rendered, read-only view of the note").clicked() {
                                     self.view = if self.view == View::Preview { View::Edit } else { View::Preview };
                                     ui.close_menu();
@@ -4063,13 +4298,20 @@ impl eframe::App for Notebook {
                             if self.view != View::Preview && ib(ui, "split", "Preview beside the editor (Ctrl+E)", self.prefs.side_preview).clicked() {
                                 self.toggle_side_preview();
                             }
-                            if self.hide_links && ui.button(format!("Links {} · Outline", backlinks.len())).on_hover_text("Show the side panel with links, outline and a local graph").clicked() {
+                            if self.on(Plugin::Bookmarks) {
+                                let marked = self.bookmarks.contains(&self.doc.name);
+                                if ib(ui, if marked { "starred" } else { "star" }, if marked { "Remove bookmark" } else { "Bookmark this note" }, marked).clicked() {
+                                    let n = self.doc.name.clone();
+                                    self.toggle_bookmark(&n);
+                                }
+                            }
+                            if self.hide_links && !self.context_tabs(backlinks.len()).is_empty() && ui.button(if self.on(Plugin::Backlinks) { format!("Links {} · Outline", backlinks.len()) } else { "Side panel".to_owned() }).on_hover_text("Show the side panel with links, outline and a local graph").clicked() {
                                 self.hide_links = false;
                             }
                         });
                     });
                     // Outgoing links, by note name, once each, unless the side panel lists them.
-                    let outgoing = if self.context_visible(&backlinks) || self.peek.is_some() { Vec::new() } else { unique_raw_links(&self.doc.text) };
+                    let outgoing = if !self.on(Plugin::OutgoingLinks) || self.context_visible(&backlinks) || self.peek.is_some() { Vec::new() } else { unique_raw_links(&self.doc.text) };
                     if !outgoing.is_empty() {
                         let shift = ui.input(|i| i.modifiers.shift);
                         ui.horizontal_wrapped(|ui| {
@@ -4144,6 +4386,16 @@ impl eframe::App for Notebook {
                 result = Err(e);
             }
         }
+        if want_daily {
+            if let Err(e) = self.open_daily() {
+                result = Err(e);
+            }
+        }
+        // Without Page preview, a link opens its note instead of previewing it.
+        let act = match act {
+            Some(Act::Peek(n, a)) if !self.on(Plugin::PagePreview) => Some(Act::Jump(n, a)),
+            a => a,
+        };
         if let Some(a) = act {
             let r = match a {
                 Act::Open(n) => self.open(n),
@@ -4207,6 +4459,8 @@ impl eframe::App for Notebook {
         self.welcome_window(ctx);
         self.setup_window(ctx);
         self.tour_window(ctx, &mut result);
+        self.recovery_window(ctx);
+        self.plugin_prompts(ctx, &mut result);
         if self.show_log {
             let (_, close) = dialog(ctx, "log", "Log", 620., true, |ui| {
                 egui::ScrollArea::vertical().max_height(360.).stick_to_bottom(true).show(ui, |ui| {
@@ -4259,6 +4513,13 @@ impl Notebook {
     fn editor(&mut self, ui: &mut egui::Ui) -> Option<Act> {
         let p = pal();
         let eid = ui.make_persistent_id("doceditor");
+        self.editor_id = Some(eid);
+        if let Some(c) = self.cursor_to.take() {
+            let mut st = egui::TextEdit::load_state(ui.ctx(), eid).unwrap_or_default();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(c))));
+            st.store(ui.ctx(), eid);
+            self.focus_editor = true;
+        }
         let mut ret = None;
         let (cur_name, cur_text) = (self.doc.name.clone(), self.doc.text.clone());
         let matches_for = |pick: &Option<(usize, usize, String)>, notes: &BTreeMap<String, String>| -> Vec<String> {
@@ -4325,6 +4586,42 @@ impl Notebook {
             }
             if esc {
                 self.pick = None;
+            }
+        }
+        // Slash commands: the same keys choose from their list.
+        let slash_on = self.on(Plugin::SlashCommands);
+        let slash_list = |q: &str| -> Vec<usize> {
+            let mut m: Vec<(i32, usize)> = plugins::SLASH.iter().enumerate().filter_map(|(i, c)| fuzzy(c.1, q).map(|s| (s, i))).collect();
+            m.sort_by_key(|x| std::cmp::Reverse(x.0));
+            m.into_iter().map(|x| x.1).collect()
+        };
+        let mut slash_pick: Option<usize> = None;
+        if !slash_on {
+            self.slash = None;
+        }
+        if let Some((_, q)) = self.slash.clone() {
+            let list = slash_list(&q);
+            if !list.is_empty() && insert.is_none() {
+                let (take, up, down, esc) = ui.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Tab),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                    )
+                });
+                if down {
+                    self.slash_sel = (self.slash_sel + 1).min(list.len() - 1);
+                }
+                if up {
+                    self.slash_sel = self.slash_sel.saturating_sub(1);
+                }
+                if take {
+                    slash_pick = Some(list[self.slash_sel.min(list.len() - 1)]);
+                }
+                if esc {
+                    self.slash = None;
+                }
             }
         }
         // Enter continues a list ("- ", "1. ", "- [ ] "), or ends it on an empty item.
@@ -4413,6 +4710,50 @@ impl Notebook {
         if self.pick != before_pick {
             ui.ctx().request_repaint();
         }
+        if slash_on && slash_pick.is_none() {
+            let before = self.slash.clone();
+            if r.has_focus() && self.pick.is_none() {
+                let now = cursor.and_then(|c| plugins::slash_at(&self.doc.text, c)).filter(|_| r.changed() || self.slash.is_some());
+                if now.as_ref().map(|x| &x.1) != self.slash.as_ref().map(|x| &x.1) {
+                    self.slash_sel = 0;
+                }
+                self.slash = now;
+            } else if !r.has_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                // Kept while a click is under way: it may be choosing from the list.
+                self.slash = None;
+            }
+            if self.slash != before {
+                ui.ctx().request_repaint();
+            }
+        }
+        if let (Some((s, q)), true) = (self.slash.clone(), slash_pick.is_none()) {
+            let list = slash_list(&q);
+            if !list.is_empty() {
+                let crect = out.galley.pos_from_cursor(&out.galley.from_ccursor(egui::text::CCursor::new(s + 1 + q.chars().count())));
+                let at = out.galley_pos + crect.left_bottom().to_vec2() + Vec2::new(0., 4.);
+                egui::Area::new(egui::Id::new("slashpop")).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(220.);
+                        egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                            for (row, i) in list.iter().enumerate() {
+                                let r = ui.selectable_label(row == self.slash_sel, plugins::SLASH[*i].1);
+                                if row == self.slash_sel {
+                                    r.scroll_to_me(None);
+                                }
+                                if r.clicked() {
+                                    slash_pick = Some(*i);
+                                }
+                            }
+                        });
+                        ui.label(egui::RichText::new("↑↓ choose · Enter insert · Esc close").small().color(p.muted));
+                    });
+                });
+            }
+        }
+        if let (Some(i), Some((s, q))) = (slash_pick, self.slash.take()) {
+            self.run_slash(i, s, s + 1 + q.chars().count());
+            r.request_focus();
+        }
         let matches = matches_for(&self.pick, &self.notes);
         if let (Some((s, c, _)), false) = (self.pick.clone(), matches.is_empty()) {
             // Anchor the suggestions just below the text cursor.
@@ -4481,7 +4822,24 @@ impl Notebook {
                 self.new_folder = Some(String::new());
             }
             "graph" => self.view = View::Graph,
-            "daily" => self.open(format!("Daily/{}.md", chrono::Local::now().date_naive()))?,
+            "daily" => self.open_daily()?,
+            "plugins" => self.settings = Some(Section::Plugins),
+            "switcher" => self.open_palette(PalMode::Notes),
+            "random" => self.open_random()?,
+            "unique" => self.new_unique()?,
+            "template" => self.open_palette(PalMode::Template),
+            "merge" => self.open_palette(PalMode::Merge),
+            "extract" => match self.last_sel.filter(|(a, b)| a != b) {
+                Some(sel) => self.extract = Some((String::new(), sel)),
+                None => self.fail("Select the text to extract first."),
+            },
+            "slides" => self.slide = Some(0),
+            "recovery" => self.open_recovery(),
+            "bookmark" => {
+                let n = self.doc.name.clone();
+                self.toggle_bookmark(&n);
+            }
+            "ws-save" => self.ws_name = Some(String::new()),
             "search" => {
                 self.sidebar = true;
                 self.focus_search = true;
@@ -4527,6 +4885,15 @@ impl Notebook {
             n => {
                 if let Some(n) = n.strip_prefix("note:") {
                     self.open(n.to_owned())?
+                } else if let Some(t) = n.strip_prefix("tpl:") {
+                    self.insert_template(t)?
+                } else if let Some(t) = n.strip_prefix("merge:") {
+                    self.merge_into(t)?
+                } else if let Some(w) = n.strip_prefix("ws:") {
+                    self.load_workspace(w)?
+                } else if let Some(w) = n.strip_prefix("ws-del:") {
+                    self.workspaces.remove(w);
+                    self.say(format!("Deleted workspace {w}"));
                 }
             }
         }
@@ -4538,6 +4905,7 @@ impl Notebook {
             return;
         }
         let p = pal();
+        let mode = self.pal_mode;
         let mut cmds: Vec<(String, &str, &str)> = vec![
             ("New note".into(), "Ctrl+N", "new"),
             ("New folder".into(), "", "folder"),
@@ -4559,7 +4927,54 @@ impl Notebook {
             ("Show log".into(), "", "log"),
             ("Keyboard shortcuts".into(), "", "shortcuts"),
             ("Show tour".into(), "", "tour"),
+            ("Plugins".into(), "", "plugins"),
         ];
+        cmds.retain(|c| match c.2 {
+            "daily" => self.on(Plugin::DailyNotes),
+            "graph" => self.on(Plugin::Graph),
+            "search" => self.on(Plugin::Search),
+            "sync" => self.on(Plugin::Sync),
+            _ => true,
+        });
+        let ws: Vec<String> = self.workspaces.keys().cloned().collect();
+        let mut owned: Vec<(String, String)> = Vec::new();
+        if self.on(Plugin::QuickSwitcher) {
+            cmds.push(("Quick switcher: open a note".into(), "Ctrl+O", "switcher"));
+        }
+        if self.on(Plugin::RandomNote) {
+            cmds.push(("Open a random note".into(), "", "random"));
+        }
+        if self.on(Plugin::UniqueNote) {
+            cmds.push(("Create a unique note".into(), "", "unique"));
+        }
+        if self.on(Plugin::Workspaces) {
+            cmds.push(("Save the layout as a workspace…".into(), "", "ws-save"));
+            for w in &ws {
+                owned.push((format!("Load workspace: {w}"), format!("ws:{w}")));
+                owned.push((format!("Delete workspace: {w}"), format!("ws-del:{w}")));
+            }
+        }
+        for (l, id) in &owned {
+            cmds.push((l.clone(), "", id.as_str()));
+        }
+        if !self.doc.name.is_empty() {
+            if self.on(Plugin::Templates) {
+                cmds.push(("Insert template…".into(), "", "template"));
+            }
+            if self.on(Plugin::NoteComposer) {
+                cmds.push(("Merge current note into another note…".into(), "", "merge"));
+                cmds.push(("Extract selection to new note…".into(), "", "extract"));
+            }
+            if self.on(Plugin::Slides) {
+                cmds.push(("Present current note as slides".into(), "", "slides"));
+            }
+            if self.on(Plugin::FileRecovery) {
+                cmds.push(("Recover an earlier version of this note…".into(), "", "recovery"));
+            }
+            if self.on(Plugin::Bookmarks) {
+                cmds.push((if self.bookmarks.contains(&self.doc.name) { "Remove bookmark" } else { "Bookmark current note" }.into(), "", "bookmark"));
+            }
+        }
         if !self.doc.name.is_empty() {
             cmds.push(("Rename current note".into(), "", "rename"));
             cmds.push(("Move current note to folder…".into(), "", "move"));
@@ -4570,7 +4985,28 @@ impl Notebook {
         }
         let q = self.pal_query.trim().to_owned();
         let mut shown: Vec<(String, String, String, bool)> = Vec::new();
-        if q.is_empty() {
+        if matches!(mode, PalMode::Template | PalMode::Merge) {
+            // Pick a template, or the note to merge into.
+            let prefix = self.prefs.plugins.templates_prefix();
+            let (pre, skip) = if mode == PalMode::Template { (prefix.as_str(), "") } else { ("", self.doc.name.as_str()) };
+            let mut notes: Vec<(i32, &String)> = self.notes.keys().filter(|n| n.starts_with(pre) && n.as_str() != skip).filter_map(|n| fuzzy(stem(n), &q).map(|s| (s, n))).collect();
+            notes.sort_by_key(|x| std::cmp::Reverse(x.0));
+            let tag = if mode == PalMode::Template { "tpl" } else { "merge" };
+            for (_, n) in notes.into_iter().take(40) {
+                shown.push((leaf(n).to_owned(), folder_of(n).trim_end_matches('/').to_owned(), format!("{tag}:{n}"), true));
+            }
+            cmds.clear();
+        } else if mode == PalMode::Notes && q.is_empty() {
+            for t in self.recent.iter().filter(|t| **t != self.doc.name && self.notes.contains_key(*t)).take(12) {
+                shown.push((leaf(t).to_owned(), folder_of(t).trim_end_matches('/').to_owned(), format!("note:{t}"), true));
+            }
+        } else if mode == PalMode::Notes {
+            let mut notes: Vec<(i32, &String)> = self.notes.keys().filter_map(|n| fuzzy(stem(n), &q).map(|s| (s, n))).collect();
+            notes.sort_by_key(|x| std::cmp::Reverse(x.0));
+            for (_, n) in notes.into_iter().take(40) {
+                shown.push((leaf(n).to_owned(), folder_of(n).trim_end_matches('/').to_owned(), format!("note:{n}"), true));
+            }
+        } else if q.is_empty() {
             // Recently opened notes first.
             for t in self.recent.iter().filter(|t| **t != self.doc.name && self.notes.contains_key(*t)).take(6) {
                 shown.push((leaf(t).to_owned(), folder_of(t).trim_end_matches('/').to_owned(), format!("note:{t}"), true));
@@ -4581,6 +5017,9 @@ impl Notebook {
             for (_, n) in notes.into_iter().take(8) {
                 shown.push((leaf(n).to_owned(), folder_of(n).trim_end_matches('/').to_owned(), format!("note:{n}"), true));
             }
+        }
+        if mode == PalMode::Notes {
+            cmds.clear();
         }
         let mut c: Vec<(i32, (String, &str, &str))> = cmds.into_iter().filter_map(|x| fuzzy(&x.0, &q).map(|s| (s, x))).collect();
         c.sort_by_key(|x| std::cmp::Reverse(x.0));
@@ -4605,7 +5044,7 @@ impl Notebook {
             self.pal_sel = self.pal_sel.min(shown.len() - 1);
         }
         let mut chosen: Option<String> = None;
-        let mut keep = !esc;
+        let keep = !esc;
         let before = self.pal_query.clone();
         let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.side);
         egui::Window::new("palette")
@@ -4625,7 +5064,12 @@ impl Notebook {
                             egui::TextEdit::singleline(&mut self.pal_query)
                                 .frame(false)
                                 .font(egui::FontId::proportional(15.))
-                                .hint_text(muted("Jump to a note or run a command…"))
+                                .hint_text(muted(match mode {
+                                    PalMode::All => "Jump to a note or run a command…",
+                                    PalMode::Notes => "Find a note…",
+                                    PalMode::Template => "Choose a template…",
+                                    PalMode::Merge => "Merge this note into…",
+                                }))
                                 .desired_width(f32::INFINITY),
                         );
                         r.request_focus();
@@ -4639,7 +5083,12 @@ impl Notebook {
                     let mut last_note = None;
                     for (i, (label, key, id, is_note)) in shown.iter().enumerate() {
                         if last_note != Some(*is_note) {
-                            let head = if *is_note { if q.is_empty() { "RECENT" } else { "NOTES" } } else { "COMMANDS" };
+                            let head = match mode {
+                                PalMode::Template => "TEMPLATES",
+                                PalMode::Merge => "MERGE INTO",
+                                _ if *is_note => if q.is_empty() { "RECENT" } else { "NOTES" },
+                                _ => "COMMANDS",
+                            };
                             ui.add_space(4.);
                             egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 3)).show(ui, |ui| {
                                 ui.label(egui::RichText::new(head).size(10.5).color(p.muted).extra_letter_spacing(0.6));
@@ -4699,11 +5148,19 @@ impl Notebook {
                         }
                     }
                     if shown.is_empty() {
-                        egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-                            ui.label(muted("No matches."));
-                            ui.add_space(4.);
-                            if ui.button(format!("Create note \"{q}\"")).clicked() {
-                                chosen = Some(format!("note:{}", note_name(&q)));
+                        egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| match mode {
+                            PalMode::Template => {
+                                ui.label(muted(format!("No templates in the folder \"{}\". Put notes there to use them as templates, or choose another folder in Settings › Plugins.", self.prefs.plugins.templates_folder.trim())));
+                            }
+                            PalMode::Merge => {
+                                ui.label(muted("No matches."));
+                            }
+                            _ => {
+                                ui.label(muted("No matches."));
+                                ui.add_space(4.);
+                                if ui.button(format!("Create note \"{q}\"")).clicked() {
+                                    chosen = Some(format!("note:{}", note_name(&q)));
+                                }
                             }
                         });
                     }
@@ -4725,15 +5182,19 @@ impl Notebook {
             self.pal_sel = 0;
         }
         if enter {
-            chosen = shown.get(self.pal_sel).map(|s| s.2.clone()).or_else(|| (!q.is_empty()).then(|| format!("note:{}", note_name(&q))));
+            let create = matches!(mode, PalMode::All | PalMode::Notes) && !q.is_empty();
+            chosen = shown.get(self.pal_sel).map(|s| s.2.clone()).or_else(|| create.then(|| format!("note:{}", note_name(&q))));
+        }
+        // Close first: a command may open the palette again in another mode.
+        self.palette = keep && chosen.is_none();
+        if !self.palette {
+            self.pal_mode = PalMode::All;
         }
         if let Some(id) = chosen {
-            keep = false;
             if let Err(e) = self.run_command(ctx, &id) {
                 *result = Err(e);
             }
         }
-        self.palette = keep;
     }
 
     fn settings_window(&mut self, ctx: &egui::Context, result: &mut Result<()>) {
@@ -4769,6 +5230,7 @@ impl Notebook {
                         (Section::Appearance, "theme", "Appearance"),
                         (Section::Vaults, "folder", "Vaults"),
                         (Section::Updates, "update", "Updates"),
+                        (Section::Plugins, "plug", "Plugins"),
                         (Section::Shortcuts, "keys", "Shortcuts"),
                         (Section::About, "info", "About"),
                     ] {
@@ -4794,6 +5256,7 @@ impl Notebook {
                         Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
                         Section::Updates => ("Updates", "Which versions Emerald offers you, and when it looks for them."),
                         Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
+                        Section::Plugins => ("Plugins", "Turn features on or off. A plugin that is off uses no memory or processor time."),
                         Section::About => ("About", "Version and where to learn more."),
                     };
                     ui.horizontal(|ui| {
@@ -4858,11 +5321,14 @@ impl Notebook {
                             Section::Vaults => self.vaults_section(ui),
                             Section::Updates => self.updates_section(ui, ctx),
                             Section::About => self.about_section(ui),
+                            Section::Plugins => self.plugins_section(ui),
                             Section::Shortcuts => {
                                 for (k, d) in [
                                     ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),
                                     ("Ctrl+N", "New note"),
-                                    ("Ctrl+O, Ctrl+Shift+F", "Search notes"),
+                                    ("Ctrl+O", "Quick switcher: open a note (search when it is off)"),
+                                    ("Ctrl+Shift+F", "Search notes"),
+                                    ("/", "At the start of a line: slash commands (when that plugin is on)"),
                                     ("Ctrl+G", "Graph view"),
                                     ("Ctrl+E", "Preview beside the editor"),
                                     ("Ctrl+W", "Close tab"),
@@ -5733,6 +6199,573 @@ impl Notebook {
             });
         });
         self.tour = next;
+    }
+}
+
+// ---------------------------------------------------------------- plugins
+
+/// Where File recovery keeps its snapshots: beside the app's settings, outside every vault.
+fn snapshots_base() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("snapshots"))
+}
+/// A text field in a plugin's options. Says whether it changed.
+fn option_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.add_sized([150., 20.], egui::Label::new(egui::RichText::new(label).color(pal().text)));
+        ui.add(egui::TextEdit::singleline(value).hint_text(muted(hint)).desired_width(ui.available_width().min(260.))).changed()
+    })
+    .inner
+}
+
+impl Notebook {
+    fn open_palette(&mut self, mode: PalMode) {
+        self.palette = true;
+        self.pal_mode = mode;
+        self.pal_query.clear();
+        self.pal_sel = 0;
+    }
+    fn set_plugin(&mut self, pl: Plugin, on: bool) {
+        self.prefs.plugins.set(pl, on);
+        save_json(prefs_file(), &self.prefs);
+        if !on {
+            // Let go of what the plugin held.
+            match pl {
+                Plugin::Graph => {
+                    if self.view == View::Graph {
+                        self.view = View::Edit;
+                    }
+                    self.gpos = BTreeMap::new();
+                }
+                Plugin::PagePreview => self.peek = None,
+                Plugin::Slides => self.slide = None,
+                Plugin::SlashCommands => self.slash = None,
+                Plugin::FileRecovery => {
+                    self.recovery = None;
+                    self.snapped = BTreeMap::new();
+                }
+                Plugin::NoteComposer => self.extract = None,
+                Plugin::Workspaces => self.ws_name = None,
+                Plugin::CommandPalette if self.pal_mode == PalMode::All => self.palette = false,
+                _ => {}
+            }
+        }
+        self.say(format!("{} is {}", pl.name(), if on { "on" } else { "off" }));
+    }
+    // ---------------- daily notes, unique notes, random note, bookmarks, workspaces
+    fn open_daily(&mut self) -> Result<()> {
+        let name = self.prefs.plugins.daily_name(chrono::Local::now());
+        let fresh = !self.notes.contains_key(&name);
+        self.open(name)?;
+        let tpl = self.prefs.plugins.daily_template.trim().to_owned();
+        if fresh && self.doc.text.is_empty() && !tpl.is_empty() {
+            match self.notes.get(&note_name(&tpl)) {
+                Some(t) => {
+                    self.doc.text = self.prefs.plugins.fill(t, leaf(&self.doc.name), chrono::Local::now());
+                    self.doc.dirty = true;
+                    self.last_edit = Some(Instant::now());
+                }
+                None => self.fail(format!("The daily note template \"{tpl}\" wasn't found. Check Settings › Plugins › Daily notes.")),
+            }
+        }
+        Ok(())
+    }
+    fn new_unique(&mut self) -> Result<()> {
+        let base = self.prefs.plugins.unique_name(chrono::Local::now());
+        let mut name = base.clone();
+        let mut i = 1;
+        while self.notes.contains_key(&name) || self.tabs.contains(&name) {
+            name = format!("{} {i}.md", stem(&base));
+            i += 1;
+        }
+        self.open(name)
+    }
+    fn open_random(&mut self) -> Result<()> {
+        use rand::seq::IteratorRandom;
+        match self.notes.keys().filter(|n| **n != self.doc.name).choose(&mut rand::thread_rng()).cloned() {
+            Some(n) => self.open(n),
+            None => {
+                self.say("There's no other note to open yet.");
+                Ok(())
+            }
+        }
+    }
+    fn toggle_bookmark(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
+        if self.bookmarks.iter().any(|b| b == name) {
+            self.bookmarks.retain(|b| b != name);
+            self.say(format!("Removed the bookmark of {}", leaf(name)));
+        } else {
+            self.bookmarks.push(name.to_owned());
+            self.say(format!("Bookmarked {}. Find it under Bookmarks in the sidebar.", leaf(name)));
+        }
+    }
+    fn load_workspace(&mut self, name: &str) -> Result<()> {
+        let Some(w) = self.workspaces.get(name).cloned() else {
+            return Ok(());
+        };
+        self.save()?;
+        self.tabs = w.tabs.into_iter().filter(|t| self.notes.contains_key(t)).collect();
+        self.sidebar = w.sidebar;
+        self.hide_links = w.hide_links;
+        self.view = View::Edit;
+        self.peek = None;
+        match if self.tabs.contains(&w.active) { Some(w.active) } else { self.tabs.last().cloned() } {
+            Some(a) => self.load(a)?,
+            None => {
+                self.doc = Document::default();
+                self.title.clear();
+            }
+        }
+        self.say(format!("Workspace {name}"));
+        Ok(())
+    }
+    // ---------------- editing helpers: templates, slash commands, note composer
+    /// Replace the chars `range` of the open note with `text` and put the cursor after it,
+    /// or where `text` holds the cursor marker.
+    fn insert_text(&mut self, range: (usize, usize), text: &str) {
+        let (at, text) = match text.find(plugins::CURSOR) {
+            Some(i) => (text[..i].chars().count(), text.replacen(plugins::CURSOR, "", 1)),
+            None => (text.chars().count(), text.to_owned()),
+        };
+        let chars: Vec<char> = self.doc.text.chars().collect();
+        let a = range.0.min(chars.len());
+        let b = range.1.clamp(a, chars.len());
+        let mut out: String = chars[..a].iter().collect();
+        out.push_str(&text);
+        out.extend(chars[b..].iter());
+        self.doc.text = out;
+        self.doc.dirty = true;
+        self.last_edit = Some(Instant::now());
+        self.last_sel = Some((a + at, a + at));
+        self.cursor_to = Some(a + at);
+        if self.view == View::Preview {
+            self.view = View::Edit;
+        }
+    }
+    fn insert_template(&mut self, name: &str) -> Result<()> {
+        let Some(t) = self.notes.get(name).cloned() else {
+            anyhow::bail!("The template \"{}\" wasn't found", stem(name));
+        };
+        if self.doc.name.is_empty() {
+            self.new_note("")?;
+        }
+        let filled = self.prefs.plugins.fill(&t, leaf(&self.doc.name), chrono::Local::now());
+        let end = self.doc.text.chars().count();
+        let sel = self.last_sel.unwrap_or((end, end));
+        self.insert_text(sel, &filled);
+        self.say(format!("Inserted the template {}", leaf(name)));
+        Ok(())
+    }
+    /// Run the slash command `i`, replacing the `/command` typed at chars `start..end`.
+    fn run_slash(&mut self, i: usize, start: usize, end: usize) {
+        let (id, _, text) = plugins::SLASH[i];
+        let pp = &self.prefs.plugins;
+        let now = chrono::Local::now();
+        let text = match id {
+            "date" => plugins::stamp(now, &pp.template_date, "%Y-%m-%d"),
+            "time" => plugins::stamp(now, &pp.template_time, "%H:%M"),
+            _ => text.to_owned(),
+        };
+        self.insert_text((start, end), &text);
+        if id == "template" {
+            if self.on(Plugin::Templates) {
+                self.open_palette(PalMode::Template);
+            } else {
+                self.fail("Turn on the Templates plugin in Settings › Plugins to insert templates.");
+            }
+        }
+    }
+    /// Note composer: append the open note to `into`, then move the open note to the Trash.
+    fn merge_into(&mut self, into: &str) -> Result<()> {
+        ensure!(!self.doc.name.is_empty() && into != self.doc.name, "Open the note to merge first");
+        self.save()?;
+        let from = self.doc.name.clone();
+        let theirs = self.notes.get(into).cloned().unwrap_or_default();
+        if self.on(Plugin::FileRecovery) && !theirs.trim().is_empty() {
+            self.snapshot_of(into, &theirs, Duration::ZERO);
+        }
+        let mine = self.doc.text.trim().to_owned();
+        let merged = if theirs.trim().is_empty() { format!("{mine}\n") } else { format!("{}\n\n{mine}\n", theirs.trim_end()) };
+        let path = target(&self.vault.root, into)?;
+        atomic(&path, merged.as_bytes())?;
+        self.files.insert(into.to_owned(), digest(merged.as_bytes()));
+        if let Some(t) = file_times(&path) {
+            self.times.insert(into.to_owned(), t);
+        }
+        self.notes.insert(into.to_owned(), merged);
+        self.delete_note(&from)?;
+        self.undo = None;
+        self.open(into.to_owned())?;
+        self.say(format!("Merged {} into {}. The original is in the Trash.", leaf(&from), leaf(into)));
+        Ok(())
+    }
+    /// Note composer: move the chars `sel` of the open note into a new note `name` and
+    /// link to it where they were.
+    fn extract_note(&mut self, name: &str, sel: (usize, usize)) -> Result<()> {
+        let name = name.trim().trim_matches('/');
+        ensure!(!name.is_empty(), "Type a name for the new note");
+        let folder = folder_of(&self.doc.name).to_owned();
+        let new = note_name(&if name.contains('/') { name.to_owned() } else { format!("{folder}{name}") });
+        ensure!(!self.notes.contains_key(&new) && new != self.doc.name, "A note called \"{}\" already exists", stem(&new));
+        let chars: Vec<char> = self.doc.text.chars().collect();
+        let (a, b) = (sel.0.min(chars.len()), sel.1.min(chars.len()));
+        ensure!(a < b, "Select the text to extract first");
+        let part: String = chars[a..b].iter().collect::<String>().trim().to_owned() + "\n";
+        let path = target(&self.vault.root, &new)?;
+        ensure!(!path.exists(), "A file called \"{}\" already exists", stem(&new));
+        atomic(&path, part.as_bytes())?;
+        self.files.insert(new.clone(), digest(part.as_bytes()));
+        if let Some(t) = file_times(&path) {
+            self.times.insert(new.clone(), t);
+        }
+        self.notes.insert(new.clone(), part);
+        let link = format!("[[{}]]", self.link_text(&new));
+        self.insert_text((a, b), &link);
+        self.say(format!("Moved the selection into {} and linked it", leaf(&new)));
+        Ok(())
+    }
+    fn plugin_prompts(&mut self, ctx: &egui::Context, result: &mut Result<()>) {
+        if let Some((mut name, sel)) = self.extract.take() {
+            let mut keep = true;
+            let mut go = false;
+            let (_, close) = dialog(ctx, "extract", "Extract selection to new note", 420., true, |ui| {
+                ui.label(muted("The selected text moves into the new note, and a link to it takes its place."));
+                ui.add_space(4.);
+                let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(muted("Name of the new note")).desired_width(f32::INFINITY));
+                r.request_focus();
+                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    go |= primary(ui, "Extract").clicked();
+                    if ui.button("Cancel").clicked() {
+                        keep = false;
+                    }
+                });
+            });
+            keep &= !close;
+            if go {
+                match self.extract_note(&name, sel) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        *result = Err(e);
+                        self.extract = Some((name, sel));
+                    }
+                }
+            } else if keep {
+                self.extract = Some((name, sel));
+            }
+        }
+        if let Some(mut name) = self.ws_name.take() {
+            let mut keep = true;
+            let mut go = false;
+            let (_, close) = dialog(ctx, "workspace", "Save workspace", 380., true, |ui| {
+                ui.label(muted("Saves the open tabs and which panels show. Load it again from the command palette."));
+                ui.add_space(4.);
+                let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text(muted("e.g. Writing")).desired_width(f32::INFINITY));
+                r.request_focus();
+                go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    go |= primary(ui, "Save").clicked();
+                    if ui.button("Cancel").clicked() {
+                        keep = false;
+                    }
+                });
+            });
+            keep &= !close;
+            let n = name.trim().to_owned();
+            if go && !n.is_empty() {
+                let w = Workspace { tabs: self.tabs.clone(), active: self.doc.name.clone(), sidebar: self.sidebar, hide_links: self.hide_links };
+                self.workspaces.insert(n.clone(), w);
+                self.say(format!("Saved workspace {n}"));
+            } else if keep {
+                self.ws_name = Some(name);
+            }
+        }
+    }
+    // ---------------- file recovery
+    fn snapshot_of(&mut self, note: &str, text: &str, every: Duration) {
+        let Some(dir) = snapshots_base().map(|b| plugins::snapshot_dir(&b, &self.vault.root, note)) else {
+            return;
+        };
+        let keep = Duration::from_secs(86_400 * u64::from(self.prefs.plugins.recovery_days.max(1)));
+        match plugins::snapshot(&dir, text, SystemTime::now(), every, keep) {
+            Ok(_) => {
+                self.snapped.insert(note.to_owned(), Instant::now());
+            }
+            Err(e) => self.log_line(format!("file recovery: {e:#}")),
+        }
+    }
+    fn snapshot_note(&mut self, text: &str, every: Duration) {
+        let n = self.doc.name.clone();
+        self.snapshot_of(&n, text, every);
+    }
+    fn open_recovery(&mut self) {
+        if self.doc.name.is_empty() {
+            return;
+        }
+        let list = snapshots_base().map(|b| plugins::snapshots(&plugins::snapshot_dir(&b, &self.vault.root, &self.doc.name))).unwrap_or_default();
+        let text = list.first().and_then(|(_, p)| fs::read_to_string(p).ok()).unwrap_or_default();
+        self.recovery = Some((list, 0, text));
+    }
+    fn recovery_window(&mut self, ctx: &egui::Context) {
+        let Some((list, mut sel, mut text)) = self.recovery.take() else {
+            return;
+        };
+        let p = pal();
+        let mut restore = false;
+        let mut pick: Option<usize> = None;
+        let (_, close) = dialog(ctx, "recovery", &format!("Earlier versions of {}", leaf(&self.doc.name)), 760., true, |ui| {
+            if list.is_empty() {
+                ui.label(muted(format!(
+                    "No earlier versions yet. When you change this note, Emerald keeps the version before, at most every {} minutes, for {} days.",
+                    self.prefs.plugins.recovery_minutes.max(1),
+                    self.prefs.plugins.recovery_days.max(1)
+                )));
+                return;
+            }
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(210.);
+                    egui::ScrollArea::vertical().id_salt("snapshots").max_height(380.).show(ui, |ui| {
+                        for (i, (t, _)) in list.iter().enumerate() {
+                            let when = plugins::snapshot_time(*t).format("%a %e %b %Y, %H:%M").to_string();
+                            if ui.selectable_label(i == sel, when).clicked() && i != sel {
+                                pick = Some(i);
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    egui::Frame::new().fill(p.side).corner_radius(6).inner_margin(10).show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("snapshot-text").max_height(340.).auto_shrink([false, false]).show(ui, |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(&text).monospace().size(12.5).color(p.text)).wrap());
+                        });
+                    });
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        restore = primary(ui, "Restore this version").on_hover_text("Put this text in the editor. The current text is kept as a snapshot first.").clicked();
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                    });
+                });
+            });
+        });
+        if let Some(i) = pick {
+            sel = i;
+            text = list.get(i).and_then(|(_, f)| fs::read_to_string(f).ok()).unwrap_or_default();
+        }
+        if restore {
+            let current = self.doc.text.clone();
+            if !current.trim().is_empty() {
+                self.snapshot_note(&current, Duration::ZERO);
+            }
+            let when = list.get(sel).map(|(t, _)| plugins::snapshot_time(*t).format("%e %b, %H:%M").to_string()).unwrap_or_default();
+            let end = self.doc.text.chars().count();
+            self.insert_text((0, end), &text.replace(plugins::CURSOR, ""));
+            // Put the cursor at the start, not after the whole text.
+            self.cursor_to = Some(0);
+            self.say(format!("Restored the version from {}", when.trim()));
+            return;
+        }
+        if !close {
+            self.recovery = Some((list, sel, text));
+        }
+    }
+    // ---------------- side panel tabs
+    fn footnotes_tab(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let notes = plugins::footnotes(&self.doc.text);
+        if notes.is_empty() {
+            ui.label(muted("No footnotes. Write text[^1] and, on its own line, [^1]: the note.").small());
+        }
+        for (label, def) in notes {
+            ui.horizontal_top(|ui| {
+                ui.label(egui::RichText::new(format!("[{label}]")).color(p.accent));
+                match def {
+                    Some(d) => ui.label(egui::RichText::new(d).color(p.text)),
+                    None => ui.label(egui::RichText::new("Not defined yet").color(p.amber)),
+                };
+            });
+            ui.add_space(4.);
+        }
+    }
+    fn properties_tab(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        let props = plugins::properties(&self.doc.text);
+        if props.is_empty() {
+            ui.label(muted("No properties. Start the note with --- lines holding key: value pairs.").small());
+        }
+        egui::Grid::new("props").num_columns(2).spacing([12., 6.]).show(ui, |ui| {
+            for (k, v) in props {
+                ui.label(egui::RichText::new(k).color(p.muted));
+                ui.label(egui::RichText::new(if v.is_empty() { "—".to_owned() } else { v }).color(p.text));
+                ui.end_row();
+            }
+        });
+    }
+    // ---------------- slides
+    fn slides_view(&mut self, ui: &mut egui::Ui, at: usize) {
+        let p = pal();
+        let slides = plugins::slides(&wiki_to_md(&strip_block_ids(strip_front_matter(&self.doc.text))));
+        let n = slides.len().max(1);
+        let mut i = at.min(n - 1);
+        let (next, prev, first, last, esc) = ui.input_mut(|inp| {
+            (
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) || inp.consume_key(egui::Modifiers::NONE, egui::Key::Space) || inp.consume_key(egui::Modifiers::NONE, egui::Key::PageDown),
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) || inp.consume_key(egui::Modifiers::NONE, egui::Key::PageUp),
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::Home),
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::End),
+                inp.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        let mut close = esc;
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(svg("slides")).tint(p.muted).fit_to_exact_size(Vec2::splat(16.)));
+            ui.label(egui::RichText::new(leaf(&self.doc.name)).strong().color(p.text));
+            ui.label(muted(format!("Slide {} of {n}", i + 1)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Exit (Esc)").clicked() {
+                    close = true;
+                }
+                if ui.add_enabled(i + 1 < n, egui::Button::new("Next ›")).clicked() {
+                    i += 1;
+                }
+                if ui.add_enabled(i > 0, egui::Button::new("‹ Back")).clicked() {
+                    i -= 1;
+                }
+            });
+        });
+        ui.separator();
+        if next {
+            i = (i + 1).min(n - 1);
+        }
+        if prev {
+            i = i.saturating_sub(1);
+        }
+        if first {
+            i = 0;
+        }
+        if last {
+            i = n - 1;
+        }
+        egui::ScrollArea::vertical().id_salt(("slide", i)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(ui.available_height() * 0.06);
+            centered(ui, 900., |ui| {
+                reading_style(ui);
+                // Larger text, so the slide reads from across a room.
+                for f in ui.style_mut().text_styles.values_mut() {
+                    f.size *= 1.6;
+                }
+                match slides.get(i) {
+                    Some(s) => {
+                        ui.push_id(("slide-md", i), |ui| CommonMarkViewer::new().show(ui, &mut self.cache, s));
+                    }
+                    None => {
+                        ui.label(muted("This note is empty. Write slides separated by lines holding only ---."));
+                    }
+                }
+            });
+        });
+        self.slide = if close { None } else { Some(i) };
+    }
+    // ---------------- Settings › Plugins
+    fn plugins_section(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        ui.add(egui::TextEdit::singleline(&mut self.plugin_query).hint_text(muted("Search plugins…")).margin(egui::Margin::symmetric(8, 5)).desired_width(f32::INFINITY));
+        let count = Plugin::ALL.iter().filter(|x| self.on(**x)).count();
+        ui.label(egui::RichText::new(format!("{count} of {} on", Plugin::ALL.len())).small().color(p.muted));
+        ui.add_space(8.);
+        let q = self.plugin_query.trim().to_lowercase();
+        let mut any = false;
+        for pl in Plugin::ALL {
+            if !q.is_empty() && !pl.name().to_lowercase().contains(&q) && !pl.desc().to_lowercase().contains(&q) {
+                continue;
+            }
+            any = true;
+            let mut on = self.on(pl);
+            let mut changed = false;
+            let mut gear = false;
+            let open = self.plugin_open == Some(pl);
+            setting(ui, pl.name(), pl.desc(), |ui| {
+                changed = toggle(ui, &mut on).changed();
+                if pl.has_options() {
+                    ui.add_enabled_ui(on, |ui| {
+                        gear = ib(ui, "set", "Options", open).clicked();
+                    });
+                }
+            });
+            if changed {
+                self.set_plugin(pl, on);
+            }
+            if gear {
+                self.plugin_open = if open { None } else { Some(pl) };
+            }
+            if self.plugin_open == Some(pl) && self.on(pl) {
+                egui::Frame::new().fill(p.side).corner_radius(6).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.plugin_options(ui, pl);
+                });
+                ui.add_space(8.);
+            }
+        }
+        if !any {
+            ui.label(muted(format!("No plugin matches \"{}\".", self.plugin_query.trim())));
+        }
+    }
+    fn plugin_options(&mut self, ui: &mut egui::Ui, pl: Plugin) {
+        let p = pal();
+        let now = chrono::Local::now();
+        let before = self.prefs.plugins.clone();
+        let bad = |ui: &mut egui::Ui, fmt: &str| {
+            if !plugins::valid_format(fmt) {
+                ui.label(egui::RichText::new("That isn't a valid date format; the default is used.").small().color(p.red));
+            }
+        };
+        let pp = &mut self.prefs.plugins;
+        match pl {
+            Plugin::DailyNotes => {
+                option_field(ui, "Folder", &mut pp.daily_folder, "Top level");
+                option_field(ui, "Date format", &mut pp.daily_format, "%Y-%m-%d");
+                bad(ui, &pp.daily_format);
+                option_field(ui, "Template", &mut pp.daily_template, "e.g. Templates/Daily");
+                ui.label(muted(format!("Today's note: {}", stem(&pp.daily_name(now)))).small());
+                ui.label(muted("Formats use %Y year, %m month, %d day, %A weekday, %B month name.").small());
+            }
+            Plugin::Templates => {
+                option_field(ui, "Templates folder", &mut pp.templates_folder, "Templates");
+                option_field(ui, "{{date}} format", &mut pp.template_date, "%Y-%m-%d");
+                bad(ui, &pp.template_date);
+                option_field(ui, "{{time}} format", &mut pp.template_time, "%H:%M");
+                bad(ui, &pp.template_time);
+                ui.label(muted("In a template, {{title}} becomes the note's name and {{date}} and {{time}} the current date and time. {{date:%A}} picks its own format.").small());
+            }
+            Plugin::UniqueNote => {
+                option_field(ui, "Folder", &mut pp.unique_folder, "Top level");
+                option_field(ui, "Name format", &mut pp.unique_format, "%Y%m%d%H%M");
+                bad(ui, &pp.unique_format);
+                ui.label(muted(format!("A note created now: {}", stem(&pp.unique_name(now)))).small());
+            }
+            Plugin::FileRecovery => {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150., 20.], egui::Label::new(egui::RichText::new("Snapshot at most every").color(p.text)));
+                    ui.add(egui::DragValue::new(&mut pp.recovery_minutes).range(1..=240).suffix(" min"));
+                });
+                ui.horizontal(|ui| {
+                    ui.add_sized([150., 20.], egui::Label::new(egui::RichText::new("Keep snapshots for").color(p.text)));
+                    ui.add(egui::DragValue::new(&mut pp.recovery_days).range(1..=365).suffix(" days"));
+                });
+                ui.label(muted("Snapshots are kept on this computer, outside the vault, and never synced. Restore one from a note's ••• menu.").small());
+            }
+            _ => {}
+        }
+        if self.prefs.plugins != before {
+            save_json(prefs_file(), &self.prefs);
+        }
     }
 }
 

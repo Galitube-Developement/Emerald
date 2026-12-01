@@ -16,6 +16,12 @@ kept), with notes from `## Unreleased`.
 
 ## Unreleased
 
+- **Settings › Plugins**: turn features on or off. A plugin that is off uses no memory or processor time.
+- New plugins: Bookmarks, Templates, Slash commands, Note composer (merge notes, extract a selection), File recovery (earlier versions of a note, kept outside the vault), Slides, Word count, Footnotes view, Properties view, Random note, Unique note creator and Workspaces.
+- Daily notes can use your own folder, date format and template.
+- Quick switcher: Ctrl+O opens a note by name; search moves to Ctrl+Shift+F (Ctrl+O searches again when the plugin is off).
+- Backlinks, Outgoing links, Outline, Graph view, Page preview, Files, Search, Tags view, Command palette and Sync are plugins too, so you can switch off what you don't use.
+
 ## 2.3.2
 
 - Update channels, in the new **Settings › Updates**: stay on **Stable**, or try new features early on **Beta** or **Nightly** (a build of the latest changes).
