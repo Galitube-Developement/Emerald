@@ -22,6 +22,11 @@ with notes from `## Unreleased`.
 - Several windows in one Emerald: **Ctrl+Shift+N** opens another window on the same vault, and **Open a vault in a new window…** opens any vault beside the one you have. Opening a note that another window already shows brings that window forward instead of opening the note twice.
 - Emerald runs only once: starting it again brings the running Emerald forward (or opens the vault you asked for in a new window) instead of starting a second copy.
 - Start at login, in **Settings › System**: Emerald starts with your computer and syncs in the background, or opens its window if background sync is off.
+- **Settings › Plugins**: turn features on or off. A plugin that is off uses no memory or processor time.
+- New plugins: Bookmarks, Templates, Slash commands, Note composer (merge notes, extract a selection), File recovery (earlier versions of a note, kept outside the vault), Slides, Word count, Footnotes view, Properties view, Random note, Unique note creator and Workspaces.
+- Daily notes can use your own folder, date format and template.
+- Quick switcher: Ctrl+O opens a note by name; search moves to Ctrl+Shift+F (Ctrl+O searches again when the plugin is off).
+- Backlinks, Outgoing links, Outline, Graph view, Page preview, Files, Search, Tags view, Command palette and Sync are plugins too, so you can switch off what you don't use.
 
 ## 2.3.2
 
