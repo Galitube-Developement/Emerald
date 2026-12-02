@@ -1,0 +1,235 @@
+// Shared building blocks: bottom sheets, action sheets, dialogs, toasts and the Android
+// back button.
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useDragDown } from "./gestures";
+import { Icon, type IconName } from "./icons";
+
+// ------------------------------------------------------------------- back button
+
+/**
+ * Android's back button (and back gesture) goes through the WebView's history. One extra
+ * history entry is kept on top; each press runs the topmost registered handler, such as
+ * "close this sheet". When no handler wants it, the press goes through and leaves the app.
+ */
+const backStack: Array<() => boolean> = [];
+let guarded = false;
+function guard() {
+  if (!guarded) {
+    history.pushState({ emerald: true }, "");
+    guarded = true;
+  }
+}
+window.addEventListener("popstate", () => {
+  guarded = false;
+  for (let i = backStack.length - 1; i >= 0; i--) {
+    if (backStack[i]()) {
+      guard();
+      return;
+    }
+  }
+  // Nothing wanted it: the next press leaves the app.
+});
+
+/** While `active`, the back button calls `handler` (return false to pass it on). */
+export function useBack(active: boolean, handler: () => boolean | void) {
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => {
+    if (!active) return;
+    const fn = () => ref.current() !== false;
+    backStack.push(fn);
+    guard();
+    return () => {
+      const i = backStack.lastIndexOf(fn);
+      if (i >= 0) backStack.splice(i, 1);
+    };
+  }, [active]);
+}
+
+// ------------------------------------------------------------------- sheets
+
+export function Sheet({ title, onClose, children, full, actions }: { title?: ReactNode; onClose: () => void; children: ReactNode; full?: boolean; actions?: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const drag = useDragDown(ref, onClose);
+  useBack(true, onClose);
+  return (
+    <div className="scrim" onClick={onClose}>
+      <div ref={ref} className={"sheet" + (full ? " full" : "")} onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-handle" {...drag}>
+          <span />
+        </div>
+        {(title || actions) && (
+          <div className="sheet-head" {...drag}>
+            <h2>{title}</h2>
+            {actions}
+          </div>
+        )}
+        <div className="sheet-body">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+export interface Action {
+  icon: IconName;
+  label: string;
+  danger?: boolean;
+  run: () => void;
+}
+
+export function ActionSheet({ title, actions, onClose }: { title?: string; actions: Action[]; onClose: () => void }) {
+  return (
+    <Sheet title={title} onClose={onClose}>
+      <div className="actions">
+        {actions.map((a) => (
+          <button
+            key={a.label}
+            className={"action" + (a.danger ? " destructive" : "")}
+            onClick={() => {
+              onClose();
+              a.run();
+            }}
+          >
+            <Icon name={a.icon} />
+            <span>{a.label}</span>
+          </button>
+        ))}
+      </div>
+    </Sheet>
+  );
+}
+
+// ------------------------------------------------------------------- dialogs
+
+interface AskOpts {
+  title: string;
+  message?: string;
+  value?: string;
+  placeholder?: string;
+  confirm?: string;
+  danger?: boolean;
+  /** Without an input field: a yes/no question. */
+  noInput?: boolean;
+  /** Text the person must type exactly to confirm (for deleting a vault). */
+  mustType?: string;
+  validate?: (v: string) => string | null;
+  /** Select this part of the value, e.g. the name without the folder. */
+  select?: [number, number];
+}
+type Pending = AskOpts & { resolve: (v: string | null) => void };
+
+interface Toast {
+  id: number;
+  text: string;
+  action?: { label: string; run: () => void };
+  kind?: "error" | "info";
+}
+
+interface UI {
+  ask: (o: AskOpts) => Promise<string | null>;
+  confirm: (title: string, message?: string, confirm?: string, danger?: boolean) => Promise<boolean>;
+  toast: (text: string, action?: Toast["action"], kind?: Toast["kind"]) => void;
+  error: (e: unknown) => void;
+}
+const Ctx = createContext<UI>(null!);
+export const useUI = () => useContext(Ctx);
+
+export function UIProvider({ children }: { children: ReactNode }) {
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const next = useRef(1);
+  const ui: UI = {
+    ask: (o) => new Promise((resolve) => setPending({ ...o, resolve })),
+    confirm: (title, message, confirm, danger) =>
+      new Promise((resolve) => setPending({ title, message, confirm, danger, noInput: true, resolve: (v) => resolve(v !== null) })),
+    toast: (text, action, kind) => {
+      const id = next.current++;
+      setToasts((t) => [...t.slice(-2), { id, text, action, kind }]);
+      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 10_000 : 3_500);
+    },
+    error: (e) => {
+      const text = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
+      ui.toast(text, undefined, "error");
+    },
+  };
+  return (
+    <Ctx.Provider value={ui}>
+      {children}
+      {pending && <Dialog p={pending} close={() => setPending(null)} />}
+      <div className="toasts">
+        {toasts.map((t) => (
+          <div key={t.id} className={"toast " + (t.kind ?? "")} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
+            <span>{t.text}</span>
+            {t.action && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  t.action!.run();
+                  setToasts((x) => x.filter((y) => y.id !== t.id));
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+    </Ctx.Provider>
+  );
+}
+
+function Dialog({ p, close }: { p: Pending; close: () => void }) {
+  const [v, setV] = useState(p.value ?? "");
+  const input = useRef<HTMLInputElement>(null);
+  const done = (r: string | null) => {
+    p.resolve(r);
+    close();
+  };
+  useBack(true, () => done(null));
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.focus();
+    const [a, b] = p.select ?? [0, el.value.length];
+    el.setSelectionRange(a, b);
+  }, []);
+  const problem = p.noInput ? null : p.mustType !== undefined ? (v === p.mustType ? null : "") : p.validate?.(v) ?? (v.trim() ? null : "");
+  const ok = () => problem === null && done(p.noInput ? "" : v.trim());
+  return (
+    <div className="scrim center" onClick={() => done(null)}>
+      <div className="dialog" onClick={(e) => e.stopPropagation()}>
+        <h2>{p.title}</h2>
+        {p.message && <p className="muted">{p.message}</p>}
+        {!p.noInput && (
+          <input
+            ref={input}
+            value={v}
+            placeholder={p.placeholder}
+            autoCapitalize="sentences"
+            onChange={(e) => setV(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && ok()}
+          />
+        )}
+        {problem && <p className="error-text">{problem}</p>}
+        <div className="dialog-buttons">
+          <button className="ghost" onClick={() => done(null)}>
+            Cancel
+          </button>
+          <button className={p.danger ? "danger" : "primary"} disabled={problem !== null} onClick={ok}>
+            {p.confirm ?? "OK"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function Empty({ icon, title, children }: { icon: IconName; title: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <Icon name={icon} size={40} />
+      <h3>{title}</h3>
+      {children}
+    </div>
+  );
+}

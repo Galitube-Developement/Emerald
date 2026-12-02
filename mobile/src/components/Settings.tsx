@@ -1,0 +1,308 @@
+// Settings: Sync, Appearance, Vaults and About, like the desktop's Settings window.
+import { useEffect, useState } from "react";
+import { api, badName, errText, type SyncInfo } from "../api";
+import { copy } from "../clipboard";
+import { haptic } from "../haptics";
+import { Icon, type IconName } from "../icons";
+import { useStore, type Theme } from "../store";
+import { useBack, useUI } from "../ui";
+import { ConnectForm, VaultChoice, type Credentials } from "./SyncSetup";
+
+type Section = "sync" | "appearance" | "vaults" | "about";
+const SECTIONS: Array<[Section, IconName, string]> = [
+  ["sync", "cloud", "Sync"],
+  ["appearance", "theme", "Appearance"],
+  ["vaults", "vault", "Vaults"],
+  ["about", "info", "About"],
+];
+
+export function Settings({ section }: { section?: Section }) {
+  const s = useStore();
+  const [at, setAt] = useState<Section | null>(section ?? null);
+  const close = () => s.setOverlay(null);
+  useBack(true, () => (at && !section ? setAt(null) : close()));
+  const title = at ? SECTIONS.find((x) => x[0] === at)![2] : "Settings";
+  return (
+    <div className="page">
+      <header className="topbar">
+        <button className="icon-btn" onClick={() => (at && !section ? setAt(null) : close())} aria-label="Back">
+          <Icon name="back" />
+        </button>
+        <div className="title-area">
+          <div className="title">
+            <span className="name">{title}</span>
+          </div>
+        </div>
+      </header>
+      <div className="page-body">
+        {!at &&
+          SECTIONS.map(([id, icon, label]) => (
+            <button key={id} className="settings-row" onClick={() => setAt(id)}>
+              <Icon name={icon} />
+              <span>{label}</span>
+              <Icon name="chev" size={16} />
+            </button>
+          ))}
+        {at === "sync" && <SyncSection />}
+        {at === "appearance" && <AppearanceSection />}
+        {at === "vaults" && <VaultsSection />}
+        {at === "about" && <AboutSection />}
+      </div>
+    </div>
+  );
+}
+
+function SyncSection() {
+  const s = useStore();
+  const ui = useUI();
+  const [info, setInfo] = useState<SyncInfo | null | undefined>(undefined);
+  const [creds, setCreds] = useState<{ c: Credentials; vaults: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState<string | null>(null);
+  const load = () => api.syncInfo().then(setInfo);
+  useEffect(() => void load(), []);
+
+  const connect = async (vault: string | null, create: boolean) => {
+    if (!creds) return;
+    setBusy(true);
+    try {
+      const r = await api.syncConnect(creds.c.server, creds.c.token, vault, create);
+      haptic.success();
+      ui.toast(`Connected. ${r.message}`);
+      setCreds(null);
+      await load();
+      await s.refresh();
+    } catch (e) {
+      ui.error(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (info === undefined) return null;
+  if (info) {
+    return (
+      <div className="section">
+        <div className="card">
+          <div className="row gap">
+            <Icon name="cloud" />
+            <div>
+              <div>{info.server}</div>
+              <div className="muted small">{info.serverVault ? `Server vault “${info.serverVault}”` : "The server's main vault"}</div>
+            </div>
+          </div>
+          <p className="muted small">
+            {s.sync.state === "error" ? `Problem: ${s.sync.message}` : s.sync.message || "Changes from other devices arrive within about a second while the app is open."}
+          </p>
+        </div>
+        <button className="wide primary" onClick={() => s.syncNow()}>
+          <Icon name="sync" size={18} /> Sync now
+        </button>
+        <h3>Add another device</h3>
+        <p className="muted small">Make a one-time code and type it on the other device under Settings › Sync › Pair with a code. It works once, for ten minutes.</p>
+        {code ? (
+          <button className="pair-code" onClick={() => copy(code).then(() => ui.toast("Code copied"))}>
+            {code}
+          </button>
+        ) : (
+          <button className="wide" onClick={() => api.syncIssueCode().then(setCode).catch(ui.error)}>
+            Make a pairing code
+          </button>
+        )}
+        <h3>Stop syncing</h3>
+        <button
+          className="wide danger-outline"
+          onClick={async () => {
+            if (!(await ui.confirm("Stop syncing this vault?", "Notes stay on this phone and on the server. You can connect again later.", "Disconnect", true))) return;
+            await api.syncDisconnect().catch(ui.error);
+            await load();
+          }}
+        >
+          Disconnect
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="section">
+      <p className="muted">Keep this vault in sync with your own Emerald server. Nothing is sent anywhere else.</p>
+      {busy ? (
+        <p className="muted">Uploading and downloading notes…</p>
+      ) : creds ? (
+        <VaultChoice vaults={creds.vaults} allowCreate={s.vault ?? ""} onPick={connect} />
+      ) : (
+        <ConnectForm onReady={(c, vaults) => setCreds({ c, vaults })} />
+      )}
+    </div>
+  );
+}
+
+function AppearanceSection() {
+  const s = useStore();
+  const st = s.settings;
+  const themes: Array<[Theme, string]> = [
+    ["system", "Match system"],
+    ["dark", "Dark"],
+    ["light", "Light"],
+  ];
+  return (
+    <div className="section">
+      <h3>Theme</h3>
+      <div className="segmented wide">
+        {themes.map(([t, l]) => (
+          <button key={t} className={st.theme === t ? "on" : ""} onClick={() => s.setSettings({ theme: t })}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <h3>Text size</h3>
+      <div className="row gap">
+        <span className="small">A</span>
+        <input type="range" min={13} max={24} value={st.textSize} onChange={(e) => s.setSettings({ textSize: Number(e.target.value) })} />
+        <span style={{ fontSize: 22 }}>A</span>
+      </div>
+      <Toggle label="Readable line length" hint="Keep lines short on wide screens and tablets" on={st.readable} set={(v) => s.setSettings({ readable: v })} />
+      <Toggle label="Monospace editor" hint="Write in a fixed-width font" on={st.monoEditor} set={(v) => s.setSettings({ monoEditor: v })} />
+      <Toggle label="Open notes in Preview" hint="Show the rendered note first; tap the pencil to edit" on={st.openInPreview} set={(v) => s.setSettings({ openInPreview: v })} />
+    </div>
+  );
+}
+
+function Toggle({ label, hint, on, set }: { label: string; hint?: string; on: boolean; set: (v: boolean) => void }) {
+  return (
+    <button className="toggle-row" onClick={() => set(!on)}>
+      <div>
+        <div>{label}</div>
+        {hint && <div className="muted small">{hint}</div>}
+      </div>
+      <span className={"switch" + (on ? " on" : "")} />
+    </button>
+  );
+}
+
+function VaultsSection() {
+  const s = useStore();
+  const ui = useUI();
+  const [fromServer, setFromServer] = useState<{ c: Credentials; vaults: string[] } | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const create = async () => {
+    const name = await ui.ask({ title: "New vault", placeholder: "Vault name", confirm: "Create", validate: (v) => (v.includes("/") ? "Vault names can't contain /" : badName(v)) });
+    if (!name) return;
+    try {
+      await api.vaultCreate(name, false);
+      await s.refreshApp();
+    } catch (e) {
+      ui.error(e);
+    }
+  };
+  const remove = async (name: string) => {
+    const choice = await ui.ask({
+      title: `Remove “${name}”?`,
+      message: `To also delete its notes from this phone, type the vault's name. Leave it empty to only take it off the list. Copies on your server are kept either way.`,
+      placeholder: name,
+      confirm: "Remove",
+      danger: true,
+      validate: (v) => (v === "" || v === name ? null : "Type the vault's name exactly, or leave it empty"),
+    });
+    if (choice === null) return;
+    try {
+      await api.vaultRemove(name, choice === name);
+      await s.refreshApp();
+    } catch (e) {
+      ui.error(e);
+    }
+  };
+  const download = async (vault: string | null) => {
+    if (!fromServer) return;
+    setBusy(true);
+    try {
+      const r = await api.vaultFromServer(fromServer.c.server, fromServer.c.token, vault);
+      ui.toast(`Downloaded. ${r.message}`);
+      setFromServer(null);
+      setAdding(false);
+      await s.refreshApp();
+    } catch (e) {
+      ui.error(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (adding) {
+    return (
+      <div className="section">
+        <h3>Open from server</h3>
+        {busy ? (
+          <p className="muted">Downloading notes…</p>
+        ) : fromServer ? (
+          <VaultChoice vaults={fromServer.vaults} onPick={(v) => download(v)} />
+        ) : (
+          <ConnectForm onReady={(c, vaults) => setFromServer({ c, vaults })} />
+        )}
+        <button className="wide ghost" onClick={() => setAdding(false)}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="section">
+      <div className="list">
+        {s.view.vaults.map((v) => (
+          <div key={v.name} className="vault-row static">
+            <Icon name={v.server ? "cloud" : "phone"} />
+            <div>
+              <div>
+                {v.name} {v.name === s.vault && <span className="badge">open</span>}
+              </div>
+              <div className="muted small">
+                {v.notes} notes · {v.server ? `syncs with ${v.server}` : "only on this phone"}
+              </div>
+            </div>
+            <div className="row">
+              {v.name !== s.vault && (
+                <button className="small" onClick={() => s.switchVault(v.name)}>
+                  Open
+                </button>
+              )}
+              <button className="small ghost" onClick={() => remove(v.name)}>
+                Remove…
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <button className="wide" onClick={create}>
+        <Icon name="plus" size={18} /> New vault…
+      </button>
+      <button className="wide" onClick={() => setAdding(true)}>
+        <Icon name="cloud" size={18} /> Open from server…
+      </button>
+    </div>
+  );
+}
+
+function AboutSection() {
+  const s = useStore();
+  return (
+    <div className="section about">
+      <img src="/emerald.png" width={72} height={72} alt="" />
+      <h2>Emerald for Android</h2>
+      <p className="muted">Version {s.view.version} · preview</p>
+      <p>Your notes are plain Markdown files. They sync only with an Emerald server you run yourself. No account, no telemetry.</p>
+      <h3>Gestures</h3>
+      <ul className="gestures">
+        <li>Swipe in from the left edge: notes, search and tags</li>
+        <li>Swipe a note in the list to the left: move it to the Trash</li>
+        <li>Long-press a note or folder: rename, move, duplicate, copy link</li>
+        <li>Pull down on the note list: sync now</li>
+        <li>In Preview, fling sideways: back and forward</li>
+        <li>Long-press a link in Preview: peek at the note</li>
+        <li>Graph: drag to pan, pinch to zoom, double-tap a dot to open</li>
+        <li>Drag a sheet down by its handle to close it</li>
+      </ul>
+    </div>
+  );
+}

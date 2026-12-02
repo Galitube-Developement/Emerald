@@ -1,0 +1,59 @@
+# Emerald for Android (preview)
+
+The Android app for Emerald, built with [Tauri 2](https://tauri.app): a React + TypeScript
+interface (`src/`) on top of a Rust core (`src-tauri/`) that reuses the desktop client's
+sync engine (`emerald::sync`) unchanged. Vaults are plain Markdown folders in the app's
+private storage and sync with any Emerald Server.
+
+## Features
+
+- Vaults: start writing, create empty vaults, open a vault from your server, switch and remove vaults
+- Files tree with folders, sorting (name, last edited, created) and folding
+- Markdown editor with a formatting bar above the keyboard, lists that continue on Enter, and `[[` note suggestions
+- Preview with `[[links]]`, `#tags`, tappable checkboxes and outgoing-link chips
+- Search (paths, text, `#tags`), Tags tab, command palette, daily notes (`Daily/YYYY-MM-DD.md`)
+- Links, backlinks with context, and outline in a bottom sheet
+- Graph view with folder colours and a "This note" local graph
+- Trash in the vault's `.trash` folder (same layout as the desktop, so either can restore)
+- Sync: pair with a one-time code or address + token, named or main server vault, live updates
+  (Emerald Server 2.2+), "Add another device" codes, and part-by-part conflict Compare
+- Light, dark or system theme, text size, readable line length, monospace editor
+
+## Gestures
+
+| Gesture | Action |
+| --- | --- |
+| Swipe in from the left edge | Open the sidebar (follows your finger); swipe left to close |
+| Swipe a note or folder to the left | Move it to the Trash, with Undo |
+| Long-press a note or folder | Rename, move, duplicate, copy link, new note here… |
+| Pull down on the note list | Sync now |
+| Fling sideways in Preview | Back / forward through opened notes |
+| Long-press a link in Preview | Peek at the note |
+| Graph: drag, pinch, tap, double-tap | Pan, zoom, select, open |
+| Drag a sheet down by its handle | Close it |
+| Android back button | Closes sheets and the sidebar, then goes back through notes |
+
+## Develop
+
+Requirements: Node 22, Rust stable, and for Android: JDK 17, the Android SDK and NDK
+(`ANDROID_HOME`, `NDK_HOME`) plus `rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android`.
+
+```bash
+cd mobile
+npm install
+npm run dev:mock        # interface only, in a browser, with an in-memory sample vault
+npm run tauri dev       # full app in a desktop window (needs webkit2gtk on Linux)
+npm run android:init    # once: generates src-tauri/gen/android and the app icons
+npm run android:dev     # on a connected phone or emulator
+npm run android:build   # release APK (sign it before installing)
+```
+
+`cargo test` in `src-tauri/` runs the Rust tests (vault files, trash, search, links).
+
+The GitHub Actions workflow `.github/workflows/android.yml` builds a debug APK on every push
+to `mobile-android`; download it from the run's artifacts and install it on your phone.
+
+## Not yet
+
+Editor syntax highlighting, attachments and images, folder rename link updates, home-screen
+widgets, background sync while the app is closed, and iOS.

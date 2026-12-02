@@ -1,0 +1,21 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+// Tauri sets TAURI_DEV_HOST when `tauri android dev` runs on a phone, so the phone can
+// reach the dev server over the network.
+const host = process.env.TAURI_DEV_HOST;
+
+export default defineConfig({
+  plugins: [react()],
+  clearScreen: false,
+  server: {
+    port: 1420,
+    strictPort: true,
+    host: host || false,
+    hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
+    // The fonts are shared with the desktop client in ../assets.
+    fs: { allow: [".."] },
+    watch: { ignored: ["**/src-tauri/**"] },
+  },
+  build: { target: "es2021", sourcemap: false },
+});
