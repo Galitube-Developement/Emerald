@@ -1,0 +1,163 @@
+// Typed wrappers around the Rust commands in src-tauri/src/lib.rs.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface VaultInfo {
+  name: string;
+  notes: number;
+  server: string | null;
+  serverVault: string | null;
+}
+export interface AppView {
+  vaults: VaultInfo[];
+  current: string | null;
+  version: string;
+}
+export interface FileInfo {
+  path: string;
+  modified: number;
+  created: number;
+  size: number;
+}
+export interface Tree {
+  files: FileInfo[];
+  dirs: string[];
+}
+export interface NoteMeta {
+  path: string;
+  title: string | null;
+  tags: string[];
+  links: string[];
+}
+export interface Backlink {
+  from: string;
+  context: string | null;
+}
+export interface Hit {
+  path: string;
+  snippet: string;
+  start: number;
+  end: number;
+  line: number | null;
+}
+export interface TrashItem {
+  file: string;
+  path: string;
+  when: string;
+}
+export interface Heading {
+  level: number;
+  text: string;
+  line: number;
+}
+export interface SyncResult {
+  vault: string;
+  message: string;
+  sent: number;
+  received: number;
+  conflicts: number;
+  receivedFiles: string[];
+  skipped: string[];
+}
+export interface SyncInfo {
+  server: string;
+  serverVault: string | null;
+}
+
+export const api = {
+  appState: () => invoke<AppView>("app_state"),
+  vaultRestore: () => invoke<string | null>("vault_restore"),
+  vaultOpen: (name: string) => invoke<void>("vault_open", { name }),
+  vaultCreate: (name: string, welcome: boolean) => invoke<void>("vault_create", { name, welcome }),
+  vaultRemove: (name: string, del: boolean) => invoke<void>("vault_remove", { name, delete: del }),
+  vaultFromServer: (server: string, token: string | null, vault: string | null) =>
+    invoke<SyncResult>("vault_from_server", { server, token, vault }),
+
+  tree: () => invoke<Tree>("tree"),
+  read: (path: string) => invoke<string>("note_read", { path }),
+  write: (path: string, text: string) => invoke<void>("note_write", { path, text }),
+  exists: (path: string) => invoke<boolean>("note_exists", { path }),
+  createNote: (folder: string) => invoke<string>("note_create", { folder }),
+  createFolder: (path: string) => invoke<void>("folder_create", { path }),
+  rename: (from: string, to: string) => invoke<void>("rename", { from, to }),
+  duplicate: (path: string) => invoke<string>("duplicate", { path }),
+  trash: (path: string) => invoke<string>("trash", { path }),
+  trashList: () => invoke<TrashItem[]>("trash_list"),
+  trashRestore: (file: string) => invoke<string>("trash_restore", { file }),
+  trashDelete: (file: string) => invoke<void>("trash_delete", { file }),
+  trashEmpty: () => invoke<void>("trash_empty"),
+  index: () => invoke<NoteMeta[]>("index"),
+  backlinks: (path: string) => invoke<Backlink[]>("backlinks", { path }),
+  outline: (path: string) => invoke<Heading[]>("outline", { path }),
+  resolve: (from: string, target: string) => invoke<string>("resolve", { from, target }),
+  search: (query: string) => invoke<Hit[]>("search", { query }),
+  daily: () => invoke<string>("daily"),
+  conflictResolve: (copy: string, text: string) => invoke<string>("conflict_resolve", { copy, text }),
+
+  syncInfo: () => invoke<SyncInfo | null>("sync_info"),
+  syncNow: () => invoke<SyncResult | null>("sync_now"),
+  syncPair: (server: string, code: string) => invoke<string[]>("sync_pair", { server, code }),
+  syncTest: (server: string, token: string | null, vault: string | null) =>
+    invoke<[string, string[]]>("sync_test", { server, token, vault }),
+  syncConnect: (server: string, token: string | null, vault: string | null, create: boolean) =>
+    invoke<SyncResult>("sync_connect", { server, token, vault, create }),
+  syncDisconnect: () => invoke<void>("sync_disconnect"),
+  syncIssueCode: () => invoke<string>("sync_issue_code"),
+};
+
+export function onSynced(cb: (r: SyncResult) => void): Promise<UnlistenFn> {
+  return listen<SyncResult>("synced", (e) => cb(e.payload));
+}
+export function onSyncError(cb: (msg: string) => void): Promise<UnlistenFn> {
+  return listen<string>("sync-error", (e) => cb(e.payload));
+}
+
+// ----------------------------------------------------------------- path helpers
+
+/** `Projects/Plan.md` -> `Plan`. */
+export const leaf = (p: string) => stem(p).split("/").pop() ?? p;
+/** `Projects/Plan.md` -> `Projects/Plan`. */
+export const stem = (p: string) => p.replace(/\.md$/, "");
+/** `Projects/Plan.md` -> `Projects/`, or "". */
+export const folderOf = (p: string) => {
+  const i = p.replace(/\/$/, "").lastIndexOf("/");
+  return i < 0 ? "" : p.slice(0, i + 1);
+};
+export const isNote = (p: string) => p.endsWith(".md");
+/** `Notes/Idea-conflict-0123456789abcdef.md` -> `Notes/Idea.md`. */
+export function conflictOriginal(p: string): string | null {
+  const m = /^(.*)-conflict-[0-9a-f]{16}(\.[^./]+)$/i.exec(p);
+  return m ? m[1] + m[2] : null;
+}
+/** The characters the server refuses in a name. */
+export function badName(name: string): string | null {
+  for (const part of name.split("/")) {
+    if (!part.trim()) return "Enter a name";
+    if (part.startsWith(".")) return "Names can't start with a dot";
+    if (/[ .]$/.test(part)) return "Names can't end with a space or dot";
+    if (/[<>:"\\|?*\u0000-\u001f]/.test(part)) return 'Names can\'t contain < > : " \\ | ? *';
+  }
+  return null;
+}
+
+/** Subsequence match score (higher is better), or null — the desktop palette's rule. */
+export function fuzzy(hay: string, q: string): number | null {
+  if (!q) return 0;
+  const h = hay.toLowerCase();
+  const n = q.toLowerCase();
+  const i = h.indexOf(n);
+  if (i >= 0) return 1000 - i - h.length;
+  let pos = 0;
+  let gaps = 0;
+  for (const c of n) {
+    const j = h.indexOf(c, pos);
+    if (j < 0) return null;
+    gaps += j - pos;
+    pos = j + 1;
+  }
+  return 500 - gaps - h.length;
+}
+
+export function errText(e: unknown): string {
+  return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
+}

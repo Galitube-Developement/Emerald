@@ -5,6 +5,19 @@ edition = "2021"
 license = "MIT"
 authors = ["Galitube Productions"]
 
+# The desktop client's window toolkit and OS integrations. The Android app (mobile/)
+# builds this library with `default-features = false` and only uses the sync engine.
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:egui_extras", "dep:egui_commonmark", "dep:image", "dep:rfd", "dep:notify", "dep:trash"]
+
+[[bin]]
+name = "emerald"
+required-features = ["desktop"]
+
+[[bin]]
+name = "emerald-server"
+
 [dependencies]
 anyhow = "1"
 axum = "0.8"
@@ -20,17 +33,17 @@ subtle = "2"
 tempfile = "3"
 tokio = {version="1",features=["full"]}
 walkdir = "2"
-eframe = { version = "0.31", default-features = false, features = ["default_fonts","glow","x11","wayland"] }
-egui_extras = { version = "0.31", default-features = false, features = ["svg"] }
-egui_commonmark = { version = "0.20", default-features = false }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts","glow","x11","wayland"], optional = true }
+egui_extras = { version = "0.31", default-features = false, features = ["svg"], optional = true }
+egui_commonmark = { version = "0.20", default-features = false, optional = true }
 chrono = "0.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
-rfd = "0.15"
-notify = "8"
-trash = "5"
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+rfd = { version = "0.15", optional = true }
+notify = { version = "8", optional = true }
+trash = { version = "5", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-eframe = { version = "0.31", default-features = false, features = ["wgpu"] }
+eframe = { version = "0.31", default-features = false, features = ["wgpu"], optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

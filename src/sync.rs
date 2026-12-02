@@ -230,7 +230,9 @@ pub fn run(v: Vault) -> Result<Summary> {
     };
     run_with(v, c)
 }
-fn run_with(v: Vault, c: Connection) -> Result<Summary> {
+/// One sync pass with an explicit connection, for clients that keep their own settings
+/// (the Android app stores its connection in its private app folder).
+pub fn run_with(v: Vault, c: Connection) -> Result<Summary> {
     let _guard = v.lock.lock().unwrap();
     let url = vault_url(&c.server, c.vault.as_deref())?;
     let token = c.token;

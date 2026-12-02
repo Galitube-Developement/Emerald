@@ -1,0 +1,11 @@
+{
+  "identifier": "mobile",
+  "description": "Haptic feedback on phones",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": [
+    "haptics:allow-impact-feedback",
+    "haptics:allow-selection-feedback",
+    "haptics:allow-notification-feedback"
+  ]
+}
