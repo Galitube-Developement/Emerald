@@ -34,29 +34,23 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Install the NDK
-        run: |
-          sdkmanager --install "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
-          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          targets: aarch64-linux-android
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: mobile/package-lock.json
-      - run: npm ci
-        working-directory: mobile
-      # The Android Studio project (gen/android) is generated, not checked in.
-      - run: npx tauri android init --ci && npx tauri icon ../assets/emerald-512.png
-        working-directory: mobile
-      # A debug build is signed with the debug key, so it installs on a phone directly.
-      - run: npx tauri android build --apk --debug --ci
-        working-directory: mobile
+      # The runners come with the Android SDK; the script finds the NDK and build tools.
+      - run: bash mobile/build-apk.sh
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       - uses: actions/upload-artifact@v4
         with:
-          name: Emerald-Android-debug-apk
-          path: mobile/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          name: Emerald-Android-apk
+          path: dist/Emerald-Client_Android_arm64.apk
           if-no-files-found: error
