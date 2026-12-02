@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Build the Android app as a signed APK for 64-bit ARM phones (nearly every phone since
+# 2017): dist/Emerald-Client_Android_arm64.apk. Used by both GitHub workflows.
+#
+# Needs ANDROID_HOME (the GitHub runners have it), Node, Rust with the
+# aarch64-linux-android target, and Java 17.
+#
+# Signing: set ANDROID_KEYSTORE (base64 of a .jks file), ANDROID_KEYSTORE_PASSWORD and
+# ANDROID_KEY_ALIAS to sign with a fixed key, so each build installs over the previous
+# one. Without them a throwaway key is made, and updating means uninstalling first.
+#
+# VERSION (for example 2.4.0-nightly.36) and VERSION_CODE (a number that grows with each
+# build) label the app in Android's settings; both are optional.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+: "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
+sdkmanager=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+ndk=$(ls -d "$ANDROID_HOME"/ndk/2[6-9].* 2>/dev/null | sort -V | tail -1 || true)
+if [[ -z "$ndk" ]]; then
+  yes | "$sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+  ndk="$ANDROID_HOME/ndk/27.2.12479018"
+fi
+export NDK_HOME="$ndk"
+build_tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+echo "Using NDK $NDK_HOME and build tools $build_tools"
+
+# The app's version as Android shows it. Tauri wants plain x.y.z here.
+if [[ -n "${VERSION:-}" ]]; then
+  tmp=$(mktemp)
+  jq --arg v "${VERSION%%-*}" --argjson c "${VERSION_CODE:-1}" '.version = $v | .bundle.android.versionCode = $c' src-tauri/tauri.conf.json > "$tmp"
+  mv "$tmp" src-tauri/tauri.conf.json
+fi
+
+npm ci
+# The Android Studio project (src-tauri/gen/android) is generated, not checked in.
+rm -rf src-tauri/gen/android
+npx tauri android init --ci
+npx tauri icon ../assets/emerald-512.png
+npx tauri android build --apk --target aarch64 --ci
+
+unsigned=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release-unsigned.apk' | head -1)
+test -s "$unsigned"
+
+work=$(mktemp -d)
+if [[ -n "${ANDROID_KEYSTORE:-}" ]]; then
+  base64 -d <<< "$ANDROID_KEYSTORE" > "$work/key.jks"
+  pass="$ANDROID_KEYSTORE_PASSWORD"
+  alias="${ANDROID_KEY_ALIAS:-emerald}"
+else
+  echo "No ANDROID_KEYSTORE secret: signing with a throwaway key."
+  pass=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
+  alias=emerald
+  keytool -genkeypair -keystore "$work/key.jks" -storepass "$pass" -keypass "$pass" -alias "$alias" \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Emerald nightly" >/dev/null
+fi
+"$build_tools/zipalign" -f -p 4 "$unsigned" "$work/aligned.apk"
+mkdir -p ../dist
+out=../dist/Emerald-Client_Android_arm64.apk
+"$build_tools/apksigner" sign --ks "$work/key.jks" --ks-pass "pass:$pass" --key-pass "pass:$pass" --ks-key-alias "$alias" --out "$out" "$work/aligned.apk"
+"$build_tools/apksigner" verify "$out"
+rm -rf "$work"
+ls -l "$out"
