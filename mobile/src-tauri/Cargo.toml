@@ -17,7 +17,9 @@ tauri-build = { version = "2", features = [] }
 # The desktop client's library: sync engine, path rules and hashing. The desktop window
 # toolkit is left out with `default-features = false`.
 emerald = { path = "../..", default-features = false }
-tauri = { version = "2", features = [] }
+# Matches @tauri-apps/api in package.json (Tauri wants the same minor version on both
+# sides). 2.12 because the desktop tray dependency on Windows holds 2.13 back.
+tauri = { version = "~2.12", features = [] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
