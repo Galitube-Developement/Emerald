@@ -129,9 +129,40 @@ jobs:
             dist/*.deb
             dist/*.dmg
 
+  # The Android app (mobile/), as a signed APK for 64-bit ARM phones.
+  android:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: bash mobile/build-apk.sh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emerald-android
+          path: dist/Emerald-Client_Android_arm64.apk
+
   release:
     if: needs.version.outputs.release == 'true'
-    needs: [version, packages]
+    needs: [version, packages, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -160,7 +191,7 @@ jobs:
           mv emerald-amd64.deb Emerald-Client_Linux_x64.deb
           mv emerald-server-amd64.deb Emerald-Server_Linux_x64.deb
           mv emerald.flatpak Emerald-Client_Linux_x64.flatpak
-          assets=(Emerald-Client_Windows_x64.msi Emerald-Server_Windows_x64.msi Emerald-Client_macOS_Arm64.dmg Emerald-Server_macOS_Arm64.dmg Emerald-Client_macOS_Intel_x64.dmg Emerald-Server_macOS_Intel_x64.dmg Emerald-Client_Linux_x64.deb Emerald-Server_Linux_x64.deb Emerald-Client_Linux_x64.flatpak)
+          assets=(Emerald-Client_Windows_x64.msi Emerald-Server_Windows_x64.msi Emerald-Client_macOS_Arm64.dmg Emerald-Server_macOS_Arm64.dmg Emerald-Client_macOS_Intel_x64.dmg Emerald-Server_macOS_Intel_x64.dmg Emerald-Client_Linux_x64.deb Emerald-Server_Linux_x64.deb Emerald-Client_Linux_x64.flatpak Emerald-Client_Android_arm64.apk)
           for asset in "${assets[@]}"; do test -s "$asset"; done
           sha256sum "${assets[@]}" > SHA256SUMS
           # On a tag push the tag exists; on main, the release creates it at this commit.
@@ -183,6 +214,8 @@ jobs:
               echo
             fi
             echo "Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
+            echo
+            echo "**Android (preview):** install Emerald-Client_Android_arm64.apk on a 64-bit Android phone (Android 7 or later). Android asks you to allow installing apps from your browser or file manager first."
           } > ../notes.md
           if [[ "$PRERELEASE" == true ]]; then kind=(--prerelease); else kind=(--latest); fi
           gh release create "$TAG" "${assets[@]}" SHA256SUMS "${target[@]}" "${kind[@]}" --repo "$GITHUB_REPOSITORY" --title "Emerald $TAG" --notes-file ../notes.md
