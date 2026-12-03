@@ -38,9 +38,11 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
     <div className="form">
       <div className="segmented wide">
         <button className={mode === "code" ? "on" : ""} onClick={() => setMode("code")}>
+          {mode === "code" && <Icon name="check" size={18} />}
           Pair with a code
         </button>
         <button className={mode === "token" ? "on" : ""} onClick={() => setMode("token")}>
+          {mode === "token" && <Icon name="check" size={18} />}
           Address and token
         </button>
       </div>

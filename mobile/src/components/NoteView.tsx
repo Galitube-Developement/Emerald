@@ -20,6 +20,8 @@ export function NoteView() {
   const [mode, setMode] = useState<"edit" | "preview">(s.settings.openInPreview ? "preview" : "edit");
   const [menu, setMenu] = useState(false);
   const [moving, setMoving] = useState(false);
+  // The top app bar takes a tonal colour once the note scrolls under it (M3).
+  const [scrolled, setScrolled] = useState(false);
   const dirty = useRef(false);
   const timer = useRef(0);
   const latest = useRef({ path: null as string | null, text: "" });
@@ -93,15 +95,16 @@ export function NoteView() {
             </div>
           </Empty>
         )}
+        <Fab />
       </main>
     );
   }
 
   const path = s.open;
   return (
-    <main className="note">
+    <main className={"note" + (scrolled ? " scrolled" : "")}>
       <TopBar title={path} mode={mode} setMode={setMode} onMore={() => setMenu(true)} />
-      <div className={"note-scroll" + (s.settings.readable ? " readable" : "")}>
+      <div className={"note-scroll" + (s.settings.readable ? " readable" : "")} onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}>
         {mode === "edit" ? (
           <Editor key={path} text={text} onChange={change} mono={s.settings.monoEditor} />
         ) : (
@@ -123,8 +126,19 @@ export function NoteView() {
           ]}
         />
       )}
+      <Fab />
       {moving && <MovePicker path={path} onClose={() => setMoving(false)} />}
     </main>
+  );
+}
+
+/** Floating action button for a new note. Hidden while the keyboard is up (see CSS). */
+function Fab() {
+  const s = useStore();
+  return (
+    <button className="fab" onClick={() => s.newNote()} aria-label="New note">
+      <Icon name="edit" size={24} />
+    </button>
   );
 }
 

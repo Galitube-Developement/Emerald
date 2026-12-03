@@ -17,7 +17,7 @@ private storage and sync with any Emerald Server.
 - Trash in the vault's `.trash` folder (same layout as the desktop, so either can restore)
 - Sync: pair with a one-time code or address + token, named or main server vault, live updates
   (Emerald Server 2.2+), "Add another device" codes, and part-by-part conflict Compare
-- Light, dark or system theme, text size, readable line length, monospace editor
+- Material Design 3: colour roles from one seed colour (six accents to pick), M3 components (navigation drawer, FAB, bottom sheets, dialogs, snackbars, switches, segmented buttons, ripples), light, dark or system theme, text size, readable line length, monospace editor
 
 ## Gestures
 
