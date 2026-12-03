@@ -1,0 +1,1 @@
+    topResumedActivity=ActivityRecord{e3f662b u0 dev.emerald.mobile/.MainActivity t8}
