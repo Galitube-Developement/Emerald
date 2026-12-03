@@ -5,6 +5,7 @@ import { copy } from "../clipboard";
 import { haptic } from "../haptics";
 import { Icon, type IconName } from "../icons";
 import { useStore, type Theme } from "../store";
+import { roles, SEEDS, type Seed } from "../theme";
 import { useBack, useUI } from "../ui";
 import { ConnectForm, VaultChoice, type Credentials } from "./SyncSetup";
 
@@ -141,7 +142,7 @@ function AppearanceSection() {
   const s = useStore();
   const st = s.settings;
   const themes: Array<[Theme, string]> = [
-    ["system", "Match system"],
+    ["system", "System"],
     ["dark", "Dark"],
     ["light", "Light"],
   ];
@@ -151,10 +152,32 @@ function AppearanceSection() {
       <div className="segmented wide">
         {themes.map(([t, l]) => (
           <button key={t} className={st.theme === t ? "on" : ""} onClick={() => s.setSettings({ theme: t })}>
+            {st.theme === t && <Icon name="check" size={18} />}
             {l}
           </button>
         ))}
       </div>
+      <h3>Colour</h3>
+      <div className="swatches">
+        {(Object.keys(SEEDS) as Seed[]).map((k) => {
+          // Show each choice the way it will look: its primary and container colours.
+          const r = roles(SEEDS[k], document.documentElement.dataset.theme !== "light");
+          return (
+            <button
+              key={k}
+              className={"swatch" + (st.accent === k ? " on" : "")}
+              aria-label={k[0].toUpperCase() + k.slice(1)}
+              onClick={() => s.setSettings({ accent: k })}
+              // Like Android's wallpaper colour picker: primary on top, secondary and
+              // tertiary below.
+              style={{ background: `conic-gradient(from 90deg, ${r["secondary-container"]} 0 90deg, ${r.tertiary} 90deg 180deg, ${r.primary} 180deg 360deg)` }}
+            >
+              {st.accent === k && <Icon name="check" size={20} />}
+            </button>
+          );
+        })}
+      </div>
+      <p className="muted small">Every colour in the app is made from this one, the Material 3 way.</p>
       <h3>Text size</h3>
       <div className="row gap">
         <span className="small">A</span>
@@ -175,7 +198,9 @@ function Toggle({ label, hint, on, set }: { label: string; hint?: string; on: bo
         <div>{label}</div>
         {hint && <div className="muted small">{hint}</div>}
       </div>
-      <span className={"switch" + (on ? " on" : "")} />
+      <span className={"switch" + (on ? " on" : "")}>
+        <span className="thumb">{on && <Icon name="check" size={16} />}</span>
+      </span>
     </button>
   );
 }

@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import "./styles.css";
+import "./ripple";
 
 async function start() {
   // `npm run dev:mock` runs the interface in a browser without the Rust side.

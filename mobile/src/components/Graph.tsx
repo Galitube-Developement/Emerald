@@ -137,7 +137,7 @@ export function Graph() {
         ctx.lineTo(b.x, b.y);
       }
       ctx.stroke();
-      ctx.font = `${11 / Math.max(k, 0.6)}px Inter, sans-serif`;
+      ctx.font = `${11 / Math.max(k, 0.6)}px Roboto, system-ui, sans-serif`;
       ctx.textAlign = "center";
       for (const p of nodes) {
         const r = 4 + Math.min(8, Math.sqrt(p.deg) * 2);

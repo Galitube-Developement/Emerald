@@ -10,6 +10,7 @@ import { Settings } from "./components/Settings";
 import { Trash } from "./components/Trash";
 import { Welcome } from "./components/Welcome";
 import { StoreProvider, useStore, type Theme } from "./store";
+import { applyTheme, type Seed } from "./theme";
 import { UIProvider } from "./ui";
 
 export function App() {
@@ -19,6 +20,18 @@ export function App() {
     </UIProvider>
   );
 }
+
+/** The saved theme, for the screens shown before a vault is open. */
+function bootTheme() {
+  try {
+    const st = JSON.parse(localStorage.getItem("emerald.settings") ?? "{}");
+    const light = st.theme === "light" || ((st.theme ?? "system") === "system" && matchMedia("(prefers-color-scheme: light)").matches);
+    applyTheme(st.accent ?? "emerald", !light);
+  } catch {
+    applyTheme("emerald", true);
+  }
+}
+bootTheme();
 
 function Boot() {
   const [view, setView] = useState<AppView | null>(null);
@@ -36,17 +49,14 @@ function Boot() {
   );
 }
 
-function useTheme(theme: Theme, textSize: number) {
+function useTheme(theme: Theme, accent: Seed, textSize: number) {
   useEffect(() => {
     const q = matchMedia("(prefers-color-scheme: light)");
-    const apply = () => {
-      const light = theme === "light" || (theme === "system" && q.matches);
-      document.documentElement.dataset.theme = light ? "light" : "dark";
-    };
+    const apply = () => applyTheme(accent, !(theme === "light" || (theme === "system" && q.matches)));
     apply();
     q.addEventListener("change", apply);
     return () => q.removeEventListener("change", apply);
-  }, [theme]);
+  }, [theme, accent]);
   useEffect(() => {
     document.documentElement.style.setProperty("--text-size", `${textSize}px`);
   }, [textSize]);
@@ -54,7 +64,7 @@ function useTheme(theme: Theme, textSize: number) {
 
 function Shell({ onVaultsChanged }: { onVaultsChanged: () => void }) {
   const s = useStore();
-  useTheme(s.settings.theme, s.settings.textSize);
+  useTheme(s.settings.theme, s.settings.accent, s.settings.textSize);
   // Switching or removing a vault re-runs the boot step so the whole state starts fresh.
   useEffect(() => {
     if (s.view.current !== s.vault || s.view.vaults.length === 0) onVaultsChanged();

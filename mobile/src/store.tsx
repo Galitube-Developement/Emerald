@@ -4,12 +4,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, onSynced, onSyncError, badName, conflictOriginal, errText, folderOf, leaf, stem, type AppView, type NoteMeta, type SyncInfo, type SyncResult, type Tree } from "./api";
 import { copy } from "./clipboard";
 import { haptic } from "./haptics";
+import type { Seed } from "./theme";
 import { useUI } from "./ui";
 
 export type Theme = "system" | "dark" | "light";
 export type SortBy = "name" | "modified" | "created";
 export interface Settings {
   theme: Theme;
+  /** Material 3 accent: the seed colour every other colour is made from. */
+  accent: Seed;
   textSize: number;
   readable: boolean;
   monoEditor: boolean;
@@ -17,7 +20,7 @@ export interface Settings {
   /** Open notes in Preview instead of the editor. */
   openInPreview: boolean;
 }
-const DEFAULTS: Settings = { theme: "system", textSize: 16, readable: true, monoEditor: false, sort: "name", openInPreview: false };
+const DEFAULTS: Settings = { theme: "system", accent: "emerald", textSize: 16, readable: true, monoEditor: false, sort: "name", openInPreview: false };
 
 export type Overlay =
   | { kind: "palette" }
