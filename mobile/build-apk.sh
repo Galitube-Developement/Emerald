@@ -27,6 +27,8 @@ echo "Using NDK $NDK_HOME and build tools $build_tools"
 
 # The app's version as Android shows it. Tauri wants plain x.y.z here.
 if [[ -n "${VERSION:-}" ]]; then
+  # The full version (with -nightly.N) for the update check; see src/update.rs.
+  export EMERALD_VERSION="$VERSION"
   tmp=$(mktemp)
   jq --arg v "${VERSION%%-*}" --argjson c "${VERSION_CODE:-1}" '.version = $v | .bundle.android.versionCode = $c' src-tauri/tauri.conf.json > "$tmp"
   mv "$tmp" src-tauri/tauri.conf.json
@@ -36,6 +38,19 @@ npm ci
 # The Android Studio project (src-tauri/gen/android) is generated, not checked in.
 rm -rf src-tauri/gen/android
 npx tauri android init --ci
+# In-app updates: the Kotlin half of the installer, and permission to hand an APK to
+# Android's package installer.
+cp android/InstallerPlugin.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+# Room for the keyboard under the edge-to-edge window (see the file's comment).
+grep -q 'class MainActivity : TauriActivity' src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/MainActivity.kt
+cp android/MainActivity.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+manifest=src-tauri/gen/android/app/src/main/AndroidManifest.xml
+grep -q REQUEST_INSTALL_PACKAGES "$manifest" ||
+  sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' "$manifest"
+grep -q 'cache-path' src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
+# Tauri finds the plugin and its arguments by name, so the release shrinker must keep them.
+printf '%s\n' '-keep class dev.emerald.mobile.InstallerPlugin { *; }' '-keep class dev.emerald.mobile.InstallArgs { *; }' \
+  >> src-tauri/gen/android/app/proguard-rules.pro
 npx tauri icon ../assets/emerald-512.png
 npx tauri android build --apk --target aarch64 --ci
 

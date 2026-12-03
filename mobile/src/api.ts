@@ -12,6 +12,20 @@ export interface AppView {
   vaults: VaultInfo[];
   current: string | null;
   version: string;
+  channel: Channel;
+}
+/** Which releases Settings › Updates offers. */
+export type Channel = "Stable" | "Beta" | "Nightly";
+/** A newer release found by the update check. */
+export interface UpdateInfo {
+  version: string;
+  page: string;
+  /** [version, Markdown notes], newest first. */
+  changes: Array<[string, string]>;
+  /** An older version: the newest of a channel just switched to. */
+  older: boolean;
+  /** Whether the release has an APK for this phone. */
+  installable: boolean;
 }
 export interface FileInfo {
   path: string;
@@ -103,6 +117,10 @@ export const api = {
     invoke<SyncResult>("sync_connect", { server, token, vault, create }),
   syncDisconnect: () => invoke<void>("sync_disconnect"),
   syncIssueCode: () => invoke<string>("sync_issue_code"),
+  updateCheck: (switched = false) => invoke<UpdateInfo | null>("update_check", { switched }),
+  updateChannel: (channel: Channel) => invoke<void>("update_channel", { channel }),
+  /** "installing": Android's installer is open. "permission": allow Emerald to install apps first. */
+  updateInstall: () => invoke<"installing" | "permission">("update_install"),
 };
 
 export function onSynced(cb: (r: SyncResult) => void): Promise<UnlistenFn> {

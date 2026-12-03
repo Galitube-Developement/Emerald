@@ -463,12 +463,17 @@ input[type="range"] {
 ::selection {
   background: color-mix(in srgb, var(--md-primary) 35%, transparent);
 }
-/* Formatting bar above the keyboard: an M3 bottom app bar. */
+/* Formatting bar above the keyboard: an M3 bottom app bar. Fixed to the bottom of the
+   window, which shrinks to end at the keyboard while it is open (resizes-content in
+   index.html), so the bar sits on the keyboard, or at the screen bottom without it. */
 .keyboard-bar {
-  position: sticky;
+  position: fixed;
+  left: 0;
+  right: 0;
   bottom: 0;
-  margin: 0 -20px -120px;
+  padding-bottom: env(safe-area-inset-bottom);
   background: var(--md-surface-container);
+  box-shadow: 0 -1px 0 var(--md-outline-variant);
   z-index: 5;
 }
 .keyboard-bar .tools {
@@ -712,6 +717,13 @@ input[type="range"] {
   border-radius: var(--shape-full);
   padding: 0 8px 0 16px;
   color: var(--md-on-surface-variant);
+  animation: search-in 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+@keyframes search-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
 }
 .search-box:focus-within {
   box-shadow: inset 0 0 0 2px var(--md-primary);
@@ -1593,4 +1605,89 @@ mark {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+}
+/* Settings › Updates */
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 20px;
+}
+.update-notes {
+  max-height: 40vh;
+  overflow: auto;
+  font-size: 14px;
+}
+.update-notes h4 {
+  margin: 4px 0;
+  font: 500 13px/20px var(--font);
+  color: var(--md-on-surface-variant);
+}
+.update-notes ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+/* Home screen: no note open */
+.home {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 16px 112px;
+  animation: page-in 0.25s cubic-bezier(0.2, 0, 0, 1);
+}
+.home .chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 4px;
+}
+.home .chip {
+  min-height: 40px;
+  padding: 6px 16px 6px 12px;
+  font-size: 14px;
+}
+.home h3 {
+  margin: 24px 8px 8px;
+  font: 500 14px/20px var(--font);
+  letter-spacing: 0.1px;
+  color: var(--md-primary);
+}
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 12px;
+  border-radius: var(--shape-m);
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  justify-content: flex-start;
+}
+.home-row > .icon {
+  color: var(--md-on-surface-variant);
+  flex: none;
+}
+.home-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.home-row-title {
+  font: 400 16px/24px var(--font);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home > .wide {
+  margin-top: 16px;
+}
+/* The drawer's bottom bar stays at the bottom: empty tabs (no tags, no search yet) fill
+   the space like the lists do. */
+.drawer > .empty {
+  flex: 1;
+  justify-content: center;
+}
+.drawer-foot {
+  margin-top: auto;
 }

@@ -25,7 +25,7 @@ const DEFAULTS: Settings = { theme: "system", accent: "emerald", textSize: 16, r
 export type Overlay =
   | { kind: "palette" }
   | { kind: "graph" }
-  | { kind: "settings"; section?: "sync" | "appearance" | "vaults" | "about" }
+  | { kind: "settings"; section?: "sync" | "appearance" | "vaults" | "updates" | "about" }
   | { kind: "trash" }
   | { kind: "compare"; copy: string }
   | { kind: "links" }
@@ -40,7 +40,10 @@ interface Store {
   index: NoteMeta[];
   notes: string[];
   conflicts: string[];
+  /** The open note; null on the home screen. */
   open: string | null;
+  /** Notes opened lately, newest first, for the home screen. */
+  recent: string[];
   canBack: boolean;
   canForward: boolean;
   /** Increases when the open note changed on disk (sync, rename), so the editor reloads it. */
@@ -61,6 +64,8 @@ interface Store {
   openLink: (from: string, target: string) => Promise<void>;
   back: () => void;
   forward: () => void;
+  /** Close the note and go to the home screen. */
+  closeNote: () => Promise<void>;
   pendingLine: React.MutableRefObject<number | null>;
   newNote: (folder?: string) => Promise<void>;
   newFolder: (parent?: string) => Promise<void>;
@@ -104,7 +109,10 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
   const syncTimer = useRef(0);
   // Fixed for this provider: switching vaults mounts a fresh one (see App.tsx).
   const vault = initial.current;
-  const open = hist.at >= 0 ? hist.stack[hist.at] : null;
+  // On the home screen no note is open; the history starts over with the next one.
+  const [home, setHome] = useState(true);
+  const [recent, setRecent] = useState<string[]>([]);
+  const open = !home && hist.at >= 0 ? hist.stack[hist.at] : null;
   const openRef = useRef(open);
   openRef.current = open;
 
@@ -130,7 +138,14 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
   const conflicts = useMemo(() => tree.files.map((f) => f.path).filter((p) => conflictOriginal(p) !== null), [tree]);
 
   // ---------------------------------------------------------------- navigation
-  const remember = (p: string) => localStorage.setItem(`emerald.last.${vault}`, p);
+  const RECENT = `emerald.recent.${vault}`;
+  const saveRecent = (f: (r: string[]) => string[]) =>
+    setRecent((r) => {
+      const n = f(r).slice(0, 20);
+      localStorage.setItem(RECENT, JSON.stringify(n));
+      return n;
+    });
+  const remember = (p: string) => saveRecent((r) => [p, ...r.filter((x) => x !== p)]);
   const openNote = async (path: string, opts?: { line?: number }) => {
     await flush.current();
     if (!(await api.exists(path))) {
@@ -138,9 +153,12 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
       await refresh();
     }
     pendingLine.current = opts?.line ?? null;
+    // From the home screen a note starts a new trail; from a note, Back returns to it.
+    const fresh = openRef.current === null;
+    setHome(false);
     setHist((h) => {
-      if (h.stack[h.at] === path) return h;
-      const stack = [...h.stack.slice(0, h.at + 1), path].slice(-50);
+      if (!fresh && h.stack[h.at] === path) return h;
+      const stack = fresh ? [path] : [...h.stack.slice(0, h.at + 1), path].slice(-50);
       return { stack, at: stack.length - 1 };
     });
     if (opts?.line !== undefined) setReload((r) => r + 1);
@@ -168,6 +186,11 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
       ui.error(e);
     }
   };
+  const closeNote = async () => {
+    await flush.current();
+    setHome(true);
+    setHist({ stack: [], at: -1 });
+  };
   const step = (d: number) => {
     void flush.current().then(() =>
       setHist((h) => {
@@ -182,7 +205,7 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
   const replacePath = (from: string, to: string) => {
     const map = (p: string) => (p === from ? to : from.endsWith("/") && p.startsWith(from) ? to + p.slice(from.length) : p);
     setHist((h) => ({ ...h, stack: h.stack.map(map) }));
-    if (openRef.current && map(openRef.current) !== openRef.current) remember(map(openRef.current));
+    saveRecent((r) => [...new Set(r.map(map))]);
   };
   const renameTo = async (path: string, to: string) => {
     if (to === path) return true;
@@ -249,8 +272,11 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
         const keep = h.stack.filter((p) => p !== path && !(path.endsWith("/") && p.startsWith(path)));
         const cur = h.stack[h.at];
         const at = keep.indexOf(cur);
+        // Trashing the only note on the trail goes home.
+        if (keep.length === 0) setHome(true);
         return { stack: keep, at: at >= 0 ? at : keep.length - 1 };
       });
+      saveRecent((r) => r.filter((p) => p !== path && !(path.endsWith("/") && p.startsWith(path))));
       await refresh();
       scheduleSync();
       ui.toast(`Moved ${path.endsWith("/") ? leaf(path.slice(0, -1)) : leaf(path)} to Trash`, {
@@ -326,12 +352,22 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
   useEffect(() => {
     if (!vault) return;
     setHist({ stack: [], at: -1 });
+    setHome(true);
+    let r: string[] = [];
+    try {
+      r = JSON.parse(localStorage.getItem(RECENT) ?? "[]");
+    } catch {
+      /* start empty */
+    }
+    // The note open last time, from before the home screen existed.
+    const last = localStorage.getItem(`emerald.last.${vault}`);
+    if (last && !r.includes(last)) r.unshift(last);
+    localStorage.removeItem(`emerald.last.${vault}`);
+    setRecent(r.filter((p) => typeof p === "string"));
     (async () => {
       await refresh();
       const info = await api.syncInfo().catch(() => null);
       setSync({ state: info ? "idle" : "off", message: "", last: null, info });
-      const last = localStorage.getItem(`emerald.last.${vault}`);
-      if (last && (await api.exists(last))) await openNote(last);
     })();
   }, [vault]);
 
@@ -378,7 +414,8 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
     notes,
     conflicts,
     open,
-    canBack: hist.at > 0,
+    recent,
+    canBack: !!open && hist.at > 0,
     canForward: hist.at < hist.stack.length - 1,
     reload,
     drawer,
@@ -396,6 +433,7 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
     openLink,
     back: () => step(-1),
     forward: () => step(1),
+    closeNote,
     newNote,
     newFolder,
     rename,

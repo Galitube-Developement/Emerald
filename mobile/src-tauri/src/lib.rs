@@ -8,6 +8,7 @@ mod vault;
 
 use anyhow::{anyhow, ensure, Result};
 use emerald::sync::{self, Connection};
+use emerald::update::{self, Channel, Release};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -33,6 +34,14 @@ struct Config {
     /// Sync connection per local vault name.
     #[serde(default)]
     connections: BTreeMap<String, Connection>,
+    /// Which releases Settings › Updates offers. Nightly until the app is in a stable
+    /// release: only nightly builds carry the APK so far.
+    #[serde(default = "nightly")]
+    channel: Channel,
+}
+
+fn nightly() -> Channel {
+    Channel::Nightly
 }
 
 struct Open {
@@ -51,12 +60,17 @@ struct App {
     paired: Mutex<Option<(String, String)>>,
     /// One sync lock per vault, shared by every pass on it (live thread or manual).
     locks: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
+    /// The newer release the last update check found, for "Install".
+    update: Mutex<Option<Release>>,
+    /// Where updates are downloaded: the app's cache folder, which Android's package
+    /// installer can read through the app's file provider.
+    cache: PathBuf,
 }
 
 impl App {
-    fn load(data: PathBuf) -> Self {
-        let config = fs::read(data.join("app.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { data, config: Mutex::new(config), open: Mutex::new(None), paired: Mutex::new(None), locks: Default::default() }
+    fn load(data: PathBuf, cache: PathBuf) -> Self {
+        let config = fs::read(data.join("app.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| Config { channel: nightly(), ..Default::default() });
+        Self { data, config: Mutex::new(config), open: Mutex::new(None), paired: Mutex::new(None), locks: Default::default(), update: Mutex::new(None), cache }
     }
     fn save(&self, c: &Config) -> Result<()> {
         emerald::atomic(&self.data.join("app.json"), &serde_json::to_vec_pretty(c)?)
@@ -98,6 +112,7 @@ struct AppView {
     vaults: Vec<VaultInfo>,
     current: Option<String>,
     version: &'static str,
+    channel: Channel,
 }
 
 fn view(app: &App) -> AppView {
@@ -111,7 +126,7 @@ fn view(app: &App) -> AppView {
             VaultInfo { name: n.clone(), notes, server: conn.map(|c| c.server.clone()), server_vault: conn.and_then(|c| c.vault.clone()) }
         })
         .collect();
-    AppView { vaults, current: app.open.lock().unwrap().as_ref().map(|o| o.name.clone()), version: env!("CARGO_PKG_VERSION") }
+    AppView { vaults, current: app.open.lock().unwrap().as_ref().map(|o| o.name.clone()), version: update::VERSION, channel: c.channel }
 }
 
 #[tauri::command]
@@ -553,6 +568,98 @@ async fn vault_from_server(app: Shared<'_>, handle: tauri::AppHandle, server: St
     .await
 }
 
+// ------------------------------------------------------------------ updates
+
+/// A newer release, as Settings › Updates shows it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateInfo {
+    version: String,
+    page: String,
+    /// `(version, Markdown notes)`, newest first.
+    changes: Vec<(String, String)>,
+    /// An older version: the newest of a channel just switched to.
+    older: bool,
+    /// Whether the release has an APK for this phone.
+    installable: bool,
+}
+
+/// Ask GitHub for a newer release on the chosen channel. `None`: up to date.
+#[tauri::command]
+async fn update_check(app: Shared<'_>, switched: bool) -> Result<Option<UpdateInfo>, String> {
+    blocking(&app, move |a| {
+        let channel = a.config.lock().unwrap().channel;
+        let r = update::check(channel, switched)?;
+        let info = r.as_ref().map(|r| UpdateInfo { version: r.version.clone(), page: r.page.clone(), changes: r.changes.clone(), older: r.older, installable: r.installable() });
+        *a.update.lock().unwrap() = r;
+        Ok(info)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_channel(app: Shared<'_>, channel: Channel) -> Result<(), String> {
+    blocking(&app, move |a| {
+        let mut c = a.config.lock().unwrap();
+        c.channel = channel;
+        a.save(&c)
+    })
+    .await
+}
+
+/// Download the APK found by the last check, verify it against the release's SHA256SUMS
+/// and hand it to Android's installer. Returns `"permission"` when Android first needs
+/// the person to allow Emerald to install apps; they come back and tap Install again.
+#[tauri::command]
+async fn update_install(app: Shared<'_>, handle: tauri::AppHandle) -> Result<&'static str, String> {
+    let path = blocking(&app, |a| {
+        let r = a.update.lock().unwrap().clone().ok_or_else(|| anyhow!("Check for updates first"))?;
+        let dir = a.cache.join("update");
+        // Only the newest download is kept.
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        update::download(&r, &dir)
+    })
+    .await?;
+    install_apk(&handle, &path)
+}
+
+#[cfg(target_os = "android")]
+struct Installer(tauri::plugin::PluginHandle<tauri::Wry>);
+
+/// The Kotlin half (android/InstallerPlugin.kt, copied into the generated Android project
+/// by build-apk.sh) opens the system installer for an APK in the cache folder.
+#[cfg(target_os = "android")]
+fn installer_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("installer")
+        .setup(|app, api| {
+            let h = api.register_android_plugin("dev.emerald.mobile", "InstallerPlugin")?;
+            app.manage(Installer(h));
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+fn install_apk(handle: &tauri::AppHandle, path: &std::path::Path) -> Result<&'static str, String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Answer {
+        needs_permission: bool,
+    }
+    let a: Answer = handle
+        .state::<Installer>()
+        .0
+        .run_mobile_plugin("install", serde_json::json!({ "path": path.display().to_string() }))
+        .map_err(|e| format!("Couldn't open the installer: {e}"))?;
+    Ok(if a.needs_permission { "permission" } else { "installing" })
+}
+
+#[cfg(not(target_os = "android"))]
+fn install_apk(_: &tauri::AppHandle, path: &std::path::Path) -> Result<&'static str, String> {
+    Err(format!("Downloaded to {}. Installing works on Android only.", path.display()))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -561,11 +668,16 @@ pub fn run() {
     {
         builder = builder.plugin(tauri_plugin_haptics::init());
     }
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(installer_plugin());
+    }
     builder
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             fs::create_dir_all(vault::vaults_dir(&data))?;
-            app.manage(Arc::new(App::load(data)));
+            let cache = app.path().app_cache_dir()?;
+            app.manage(Arc::new(App::load(data, cache)));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -602,6 +714,9 @@ pub fn run() {
             sync_connect,
             sync_disconnect,
             sync_issue_code,
+            update_check,
+            update_channel,
+            update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Emerald");

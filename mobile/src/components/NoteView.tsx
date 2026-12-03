@@ -8,7 +8,8 @@ import { haptic } from "../haptics";
 import { Icon } from "../icons";
 import { render, toggleTask } from "../markdown";
 import { useStore } from "../store";
-import { ActionSheet, Empty, useBack, useUI } from "../ui";
+import { ActionSheet, useBack, useUI } from "../ui";
+import { Home } from "./Home";
 import { MovePicker } from "./FileTree";
 import { Editor } from "./Editor";
 
@@ -71,7 +72,8 @@ export function NoteView() {
     };
   }, [s.open, s.reload]);
 
-  useBack(s.canBack && !s.drawer && !s.overlay, () => s.back());
+  // Android's back button: back along the notes followed from here, then to the home screen.
+  useBack(!!s.open && !s.drawer && !s.overlay, () => (s.canBack ? s.back() : void s.closeNote()));
 
   const change = (t: string) => {
     setText(t);
@@ -84,17 +86,7 @@ export function NoteView() {
     return (
       <main className="note">
         <TopBar title={null} mode={mode} setMode={setMode} onMore={() => undefined} />
-        {!s.open && (
-          <Empty icon="note" title="No note open">
-            <p className="muted">Swipe in from the left edge to see your notes.</p>
-            <div className="row gap center">
-              <button className="primary" onClick={() => s.newNote()}>
-                New note
-              </button>
-              <button onClick={s.daily}>Today's note</button>
-            </div>
-          </Empty>
-        )}
+        {!s.open && <Home />}
         <Fab />
       </main>
     );
@@ -146,15 +138,32 @@ function TopBar({ title, mode, setMode, onMore }: { title: string | null; mode: 
   const s = useStore();
   return (
     <header className="topbar">
-      <button className="icon-btn" onClick={() => s.setDrawer(true)} aria-label="Notes">
-        <Icon name="menu" />
-      </button>
-      {s.canBack && (
-        <button className="icon-btn" onClick={s.back} aria-label="Back">
+      {s.open ? (
+        // In a note: back along the notes followed from here, then home.
+        <button className="icon-btn" onClick={() => (s.canBack ? s.back() : void s.closeNote())} aria-label={s.canBack ? "Back" : "Close note"}>
           <Icon name="back" />
         </button>
+      ) : (
+        <button className="icon-btn" onClick={() => s.setDrawer(true)} aria-label="Notes">
+          <Icon name="menu" />
+        </button>
       )}
-      <div className="title-area">{title && <Title path={title} />}</div>
+      <div className="title-area">
+        {title ? (
+          <Title path={title} />
+        ) : (
+          !s.open && (
+            <div className="title">
+              <span className="name">{s.vault}</span>
+            </div>
+          )
+        )}
+      </div>
+      {!s.open && (
+        <button className="icon-btn" onClick={() => window.dispatchEvent(new CustomEvent("emerald:search", { detail: "" }))} aria-label="Search">
+          <Icon name="search" />
+        </button>
+      )}
       {title && (
         <>
           <div className="segmented">

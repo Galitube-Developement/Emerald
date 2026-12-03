@@ -7,6 +7,7 @@ private storage and sync with any Emerald Server.
 
 ## Features
 
+- Home screen with recently opened and recently edited notes; Back in a note returns along the links you followed, then home
 - Vaults: start writing, create empty vaults, open a vault from your server, switch and remove vaults
 - Files tree with folders, sorting (name, last edited, created) and folding
 - Markdown editor with a formatting bar above the keyboard, lists that continue on Enter, and `[[` note suggestions
@@ -16,6 +17,7 @@ private storage and sync with any Emerald Server.
 - Graph view with folder colours and a "This note" local graph
 - Trash in the vault's `.trash` folder (same layout as the desktop, so either can restore)
 - Sync: pair with a one-time code or address + token, named or main server vault, live updates
+- In-app updates: Settings › Updates checks GitHub releases (Stable, Beta or Nightly), verifies the APK against the release's SHA256SUMS and opens Android's installer
   (Emerald Server 2.2+), "Add another device" codes, and part-by-part conflict Compare
 - Material Design 3: colour roles from one seed colour (six accents to pick), M3 components (navigation drawer, FAB, bottom sheets, dialogs, snackbars, switches, segmented buttons, ripples), light, dark or system theme, text size, readable line length, monospace editor
 
