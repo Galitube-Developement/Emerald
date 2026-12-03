@@ -1960,6 +1960,10 @@ mark {
 }
 
 /* Top-level screens: the title starts 16px in, matching the icons' inset on the right. */
+.home-level > .topbar {
+  /* Same height with or without icon buttons, so titles sit at the same place on every tab. */
+  min-height: calc(env(safe-area-inset-top) + 64px);
+}
 .home-level > .topbar .title-area {
   padding-left: 12px;
 }
