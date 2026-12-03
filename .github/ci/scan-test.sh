@@ -2,7 +2,7 @@
 # Temporary: install the nightly APK in an emulator, open the QR scanner, collect the crash log.
 set -x
 mkdir -p out
-adb install -r -g app.apk || { echo "::error::install failed"; exit 0; }
+adb install -r app.apk || { echo "::error::install failed"; exit 0; }
 adb logcat -c
 shot() { adb exec-out screencap -p > "out/$1.png"; }
 tap() {
@@ -16,7 +16,9 @@ tap() {
 adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 20; shot 01-start
 tap "Get my notes" a; sleep 4; shot 02-connect
 tap "Scan QR code" b; sleep 4; shot 03-after-scan-tap
-sleep 6; shot 04-later
+tap "While using the app" c || tap "Allow" d; sleep 5; shot 04-after-allow
+sleep 6; shot 05-later
+adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" > out/top.txt
 adb shell pidof dev.emerald.mobile || echo "::error::app process is gone after opening the scanner"
 adb logcat -d -b crash > out/crash.txt; adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|Exception|barcodescanner|camera" out/logcat.txt | head -80 > out/interesting.txt

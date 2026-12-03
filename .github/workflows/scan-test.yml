@@ -4,6 +4,8 @@ on:
   push:
     branches: [ccr-bc65139b-5bze24]
     paths: ['.github/ci/**', '.github/workflows/scan-test.yml']
+permissions:
+  contents: write
 jobs:
   emulator:
     runs-on: ubuntu-latest
@@ -25,6 +27,9 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back emulated
           script: bash .github/ci/scan-test.sh
-      - uses: actions/upload-artifact@v4
+      - name: Commit the results to this branch
         if: always()
-        with: { name: scan-test, path: out }
+        run: |
+          rm -rf .github/ci/results && mkdir -p .github/ci/results && cp -r out/. .github/ci/results/ && rm -f .github/ci/results/ui.xml
+          git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
+          git add -f .github/ci/results && git commit -qm "CI: scan test results [skip ci]" && git push origin HEAD:${{ github.ref_name }}
