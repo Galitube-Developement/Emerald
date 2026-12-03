@@ -29,6 +29,7 @@ export function HomeLevel() {
     document.documentElement.classList.add("has-nav");
     return () => document.documentElement.classList.remove("has-nav");
   }, []);
+  useKeyboardClass();
 
   const title =
     s.tab === "notes" ? (
@@ -389,6 +390,38 @@ function VaultMenu({ onClose }: { onClose: () => void }) {
 }
 
 /** Swipe in from the left screen edge: Notes (over the open note, or as the tab). */
+/** Marks the page with `keyboard-open` while the on-screen keyboard is up, so the
+ *  navigation bar can step aside. The app ends where the keyboard starts (see
+ *  android/MainActivity.kt), so the keyboard shows as a shorter window while a text
+ *  field has focus. */
+function useKeyboardClass() {
+  useEffect(() => {
+    const root = document.documentElement;
+    let width = innerWidth;
+    let tallest = innerHeight;
+    const update = () => {
+      if (innerWidth !== width) {
+        // Rotated: start over.
+        width = innerWidth;
+        tallest = innerHeight;
+      }
+      tallest = Math.max(tallest, innerHeight);
+      const el = document.activeElement as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      root.classList.toggle("keyboard-open", typing && innerHeight < tallest - 150);
+    };
+    addEventListener("resize", update);
+    addEventListener("focusin", update);
+    addEventListener("focusout", update);
+    return () => {
+      removeEventListener("resize", update);
+      removeEventListener("focusin", update);
+      removeEventListener("focusout", update);
+      root.classList.remove("keyboard-open");
+    };
+  }, []);
+}
+
 export function useEdgeSwipe() {
   const s = useStore();
   const ref = useRef(s);
