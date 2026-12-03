@@ -7,6 +7,7 @@ private storage and sync with any Emerald Server.
 
 ## Features
 
+- Home screen with recently opened and recently edited notes; Back in a note returns along the links you followed, then home
 - Vaults: start writing, create empty vaults, open a vault from your server, switch and remove vaults
 - Files tree with folders, sorting (name, last edited, created) and folding
 - Markdown editor with a formatting bar above the keyboard, lists that continue on Enter, and `[[` note suggestions

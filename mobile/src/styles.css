@@ -1622,3 +1622,58 @@ mark {
   margin: 0 0 8px;
   padding-left: 20px;
 }
+/* Home screen: no note open */
+.home {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 16px 112px;
+  animation: page-in 0.25s cubic-bezier(0.2, 0, 0, 1);
+}
+.home .chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0 4px;
+}
+.home .chip {
+  min-height: 40px;
+  padding: 6px 16px 6px 12px;
+  font-size: 14px;
+}
+.home h3 {
+  margin: 24px 8px 8px;
+  font: 500 14px/20px var(--font);
+  letter-spacing: 0.1px;
+  color: var(--md-primary);
+}
+.home-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 12px;
+  border-radius: var(--shape-m);
+  background: transparent;
+  color: var(--md-on-surface);
+  text-align: left;
+  justify-content: flex-start;
+}
+.home-row > .icon {
+  color: var(--md-on-surface-variant);
+  flex: none;
+}
+.home-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.home-row-title {
+  font: 400 16px/24px var(--font);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home > .wide {
+  margin-top: 16px;
+}

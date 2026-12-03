@@ -423,6 +423,7 @@ function AboutSection() {
       <h3>Gestures</h3>
       <ul className="gestures">
         <li>Swipe in from the left edge: notes, search and tags</li>
+        <li>Back in a note: the previous note you came from, then the home screen</li>
         <li>Swipe a note in the list to the left: move it to the Trash</li>
         <li>Long-press a note or folder: rename, move, duplicate, copy link</li>
         <li>Pull down on the note list: sync now</li>
