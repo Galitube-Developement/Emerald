@@ -165,7 +165,12 @@ pub fn newer(current: &str, candidate: &str) -> bool {
 }
 /// The release file that installs the client on this computer.
 fn installer_name() -> Option<&'static str> {
-    if cfg!(windows) {
+    if cfg!(all(target_os = "android", target_arch = "aarch64")) {
+        // The Android app (mobile/) installs from its APK.
+        Some("Emerald-Client_Android_arm64.apk")
+    } else if cfg!(target_os = "android") {
+        None
+    } else if cfg!(windows) {
         Some("Emerald-Client_Windows_x64.msi")
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("Emerald-Client_macOS_Arm64.dmg")

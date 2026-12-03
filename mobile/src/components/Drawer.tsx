@@ -1,4 +1,4 @@
-// The sidebar: search, new note/folder, Files / Search / Tags tabs, and the bottom bar
+// The sidebar: new note/folder, Files / Search / Tags tabs (search field on its tab), and the bottom bar
 // with Today, Graph, Commands, Settings and the sync status. It slides in from the left
 // edge under the finger and slides back out the same way.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -22,14 +22,19 @@ export function Drawer() {
   const [tab, setTab] = useState<Tab>("files");
   const [query, setQuery] = useState("");
   const [vaultMenu, setVaultMenu] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
   useBack(s.drawer, () => s.setDrawer(false));
 
   // Tapping a #tag in a note searches for it.
   useEffect(() => {
     const h = (e: Event) => {
-      setQuery((e as CustomEvent<string>).detail);
+      const q = (e as CustomEvent<string>).detail;
+      setQuery(q);
       setTab("search");
       s.setDrawer(true);
+      // "Search notes" (not a tapped #tag) brings up the keyboard, even if Search was
+      // already the open tab and autoFocus has nothing new to do.
+      if (!q) setTimeout(() => searchInput.current?.focus(), 250);
     };
     window.addEventListener("emerald:search", h);
     return () => window.removeEventListener("emerald:search", h);
@@ -117,24 +122,6 @@ export function Drawer() {
             <span>{s.vault}</span>
             <Icon name="chev" size={14} className="rot90" />
           </button>
-          <div className="search-box">
-            <Icon name="search" size={18} />
-            <input
-              value={query}
-              placeholder="Search notes"
-              enterKeyHint="search"
-              onChange={(e) => onQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                if (e.key === "Escape") onQuery("");
-              }}
-            />
-            {query && (
-              <button className="icon-btn small" onClick={() => onQuery("")} aria-label="Clear search">
-                <Icon name="close" size={16} />
-              </button>
-            )}
-          </div>
           <div className="row gap">
             <button className="pill" onClick={() => s.newNote()}>
               <Icon name="plus" size={18} /> New note
@@ -150,6 +137,32 @@ export function Drawer() {
               </button>
             ))}
           </nav>
+          {/* The search field belongs to the Search tab: it appears when you ask to search. */}
+          {tab === "search" && (
+            <div className="search-box">
+              <Icon name="search" size={18} />
+              <input
+                ref={searchInput}
+                autoFocus={!query}
+                value={query}
+                placeholder="Search notes"
+                enterKeyHint="search"
+                onChange={(e) => onQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                  if (e.key === "Escape") {
+                    onQuery("");
+                    setTab("files");
+                  }
+                }}
+              />
+              {query && (
+                <button className="icon-btn small" onClick={() => onQuery("")} aria-label="Clear search">
+                  <Icon name="close" size={16} />
+                </button>
+              )}
+            </div>
+          )}
         </header>
 
         {tab === "files" && <FilesTab />}

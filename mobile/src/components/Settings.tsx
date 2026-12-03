@@ -1,19 +1,22 @@
 // Settings: Sync, Appearance, Vaults and About, like the desktop's Settings window.
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
-import { api, badName, errText, type SyncInfo } from "../api";
+import { api, badName, errText, type Channel, type SyncInfo, type UpdateInfo } from "../api";
 import { copy } from "../clipboard";
 import { haptic } from "../haptics";
+import { render } from "../markdown";
 import { Icon, type IconName } from "../icons";
 import { useStore, type Theme } from "../store";
 import { roles, SEEDS, type Seed } from "../theme";
 import { useBack, useUI } from "../ui";
 import { ConnectForm, VaultChoice, type Credentials } from "./SyncSetup";
 
-type Section = "sync" | "appearance" | "vaults" | "about";
+type Section = "sync" | "appearance" | "vaults" | "updates" | "about";
 const SECTIONS: Array<[Section, IconName, string]> = [
   ["sync", "cloud", "Sync"],
   ["appearance", "theme", "Appearance"],
   ["vaults", "vault", "Vaults"],
+  ["updates", "update", "Updates"],
   ["about", "info", "About"],
 ];
 
@@ -47,6 +50,7 @@ export function Settings({ section }: { section?: Section }) {
         {at === "sync" && <SyncSection />}
         {at === "appearance" && <AppearanceSection />}
         {at === "vaults" && <VaultsSection />}
+        {at === "updates" && <UpdatesSection />}
         {at === "about" && <AboutSection />}
       </div>
     </div>
@@ -304,6 +308,105 @@ function VaultsSection() {
       </button>
       <button className="wide" onClick={() => setAdding(true)}>
         <Icon name="cloud" size={18} /> Open from server…
+      </button>
+    </div>
+  );
+}
+
+const CHANNELS: Array<[Channel, string]> = [
+  ["Stable", "Tested releases."],
+  ["Beta", "New features before they are released; may have rough edges."],
+  ["Nightly", "A build of the latest changes, made every time they are pushed. Expect bugs."],
+];
+
+function UpdatesSection() {
+  const s = useStore();
+  const ui = useUI();
+  const [channel, setChannel] = useState<Channel>(s.view.channel);
+  // undefined: checking; null: up to date.
+  const [found, setFound] = useState<UpdateInfo | null | undefined>(undefined);
+  const [error, setError] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
+  const check = (switched = false) => {
+    setFound(undefined);
+    setError(null);
+    api.updateCheck(switched).then(setFound, (e) => {
+      setFound(null);
+      setError(errText(e));
+    });
+  };
+  useEffect(() => check(), []);
+
+  const pick = async (c: Channel) => {
+    if (c === channel) return;
+    setChannel(c);
+    await api.updateChannel(c).catch(ui.error);
+    check(true);
+  };
+  const install = async () => {
+    setInstalling(true);
+    try {
+      const r = await api.updateInstall();
+      if (r === "permission") ui.toast("Allow Emerald to install apps, then come back and tap Install again.");
+    } catch (e) {
+      ui.error(e);
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  return (
+    <div className="section">
+      <p className="muted">
+        This is Emerald {s.view.version}. Updates come from Emerald's releases on GitHub and are checked against the release's checksums before installing.
+      </p>
+      <h3>Channel</h3>
+      <div className="segmented wide">
+        {CHANNELS.map(([c]) => (
+          <button key={c} className={channel === c ? "on" : ""} onClick={() => pick(c)}>
+            {channel === c && <Icon name="check" size={18} />}
+            {c}
+          </button>
+        ))}
+      </div>
+      <p className="muted small">{CHANNELS.find((x) => x[0] === channel)![1]}</p>
+      {found === undefined ? (
+        <p className="muted">Checking for updates…</p>
+      ) : found ? (
+        <div className="card update-card">
+          <div className="row gap">
+            <Icon name="update" />
+            <div>
+              <div>{found.older ? `Emerald ${found.version} (older)` : `Emerald ${found.version} is available`}</div>
+              <div className="muted small">{found.older ? "Installing it replaces this newer version." : `You have ${s.view.version}.`}</div>
+            </div>
+          </div>
+          {found.changes.length > 0 && (
+            <div className="update-notes">
+              {found.changes.map(([v, notes]) => (
+                <div key={v}>
+                  <h4>{v}</h4>
+                  <div className="md" dangerouslySetInnerHTML={{ __html: render(notes) }} />
+                </div>
+              ))}
+            </div>
+          )}
+          {found.installable ? (
+            <button className="wide primary" disabled={installing} onClick={install}>
+              <Icon name="update" size={18} /> {installing ? "Downloading…" : "Install"}
+            </button>
+          ) : (
+            <p className="muted small">This release has no Android app. Get it from the release page.</p>
+          )}
+          <button className="wide ghost" onClick={() => void openUrl(found.page).catch(() => undefined)}>
+            Release page
+          </button>
+        </div>
+      ) : (
+        <p className="muted">{error ? `Couldn't check for updates: ${error}` : "Emerald is up to date."}</p>
+      )}
+      <button className="wide" disabled={found === undefined} onClick={() => check()}>
+        <Icon name="sync" size={18} /> Check now
       </button>
     </div>
   );

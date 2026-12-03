@@ -42,6 +42,7 @@ const paths: Record<string, string> = {
   rename: "M4 7V5h16v2M12 5v14M9 19h6",
   theme: "M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z",
   phone: "M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2",
+  update: "M12 4v11M7 10l5 5 5-5M5 20h14",
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5M12 8h.01",
 };
 

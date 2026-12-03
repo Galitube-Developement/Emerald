@@ -25,7 +25,7 @@ const DEFAULTS: Settings = { theme: "system", accent: "emerald", textSize: 16, r
 export type Overlay =
   | { kind: "palette" }
   | { kind: "graph" }
-  | { kind: "settings"; section?: "sync" | "appearance" | "vaults" | "about" }
+  | { kind: "settings"; section?: "sync" | "appearance" | "vaults" | "updates" | "about" }
   | { kind: "trash" }
   | { kind: "compare"; copy: string }
   | { kind: "links" }

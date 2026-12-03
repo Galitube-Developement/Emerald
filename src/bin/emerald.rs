@@ -3666,36 +3666,6 @@ impl Notebook {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     // Floating scroll bars overlay the list instead of adding width to it.
                     ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-                    // Search, always visible.
-                    // Laid out right to left so the clear button takes its space first and
-                    // the field fills the rest; sizing the field from a guessed button
-                    // width made the panel grow a little every frame.
-                    let search_on = self.on(Plugin::Search);
-                    let search_hint = if self.on(Plugin::QuickSwitcher) { "Search notes   Ctrl+Shift+F" } else { "Search notes   Ctrl+O" };
-                    if search_on { ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !self.query.is_empty() && ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Clear search").clicked() {
-                            self.query.clear();
-                        }
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut self.query)
-                                .id(egui::Id::new("search"))
-                                .hint_text(muted(search_hint))
-                                .margin(egui::Margin::symmetric(8, 5))
-                                .desired_width(ui.available_width()),
-                        );
-                        if std::mem::take(&mut self.focus_search) {
-                            r.request_focus()
-                        }
-                        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                            self.query.clear();
-                            self.focus_editor = true;
-                        } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let q = self.query.to_lowercase();
-                            if let Some(n) = self.notes.iter().find(|(n, t)| !q.is_empty() && (n.to_lowercase().contains(&q) || t.to_lowercase().contains(&q))) {
-                                act = Some(Act::Open(n.0.clone()))
-                            }
-                        }
-                    })); }
                     ui.add_space(6.);
                     ui.horizontal(|ui| {
                         if primary(ui, "+ New note").on_hover_text("Ctrl+N").clicked() {
@@ -3769,11 +3739,10 @@ impl Notebook {
                     ui.add_space(4.);
                     let collapse_now = std::mem::take(&mut self.collapse);
                     let q = self.query.to_lowercase();
-                    // Files, Search and Tags tabs, so the mode is always visible.
-                    if !q.is_empty() && self.side_tab != 2 {
+                    // Files, Search and Tags tabs, so the mode is always visible. Asking for
+                    // search (Ctrl+O, the ribbon, a command) or a query (a tag) opens Search.
+                    if (self.focus_search || !q.is_empty()) && self.side_tab != 2 {
                         self.side_tab = 1;
-                    } else if q.is_empty() && self.side_tab == 1 {
-                        self.side_tab = 0;
                     }
                     // Only the tabs whose plugins are on.
                     let mut opts: Vec<(u8, &str)> = Vec::new();
@@ -3798,6 +3767,42 @@ impl Notebook {
                         }
                     }
                     ui.add_space(4.);
+                    // The search field belongs to the Search tab: it shows only there.
+                    // Laid out right to left so the clear button takes its space first and
+                    // the field fills the rest; sizing the field from a guessed button
+                    // width made the panel grow a little every frame.
+                    let search_on = self.on(Plugin::Search);
+                    let search_hint = if self.on(Plugin::QuickSwitcher) { "Search notes   Ctrl+Shift+F" } else { "Search notes   Ctrl+O" };
+                    if search_on && self.side_tab == 1 { ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !self.query.is_empty() && ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Clear search").clicked() {
+                            self.query.clear();
+                        }
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .id(egui::Id::new("search"))
+                                .hint_text(muted(search_hint))
+                                .margin(egui::Margin::symmetric(8, 5))
+                                .desired_width(ui.available_width()),
+                        );
+                        if std::mem::take(&mut self.focus_search) {
+                            r.request_focus()
+                        }
+                        if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            // Escape closes search: back to the file list and the note.
+                            self.query.clear();
+                            self.side_tab = 0;
+                            self.focus_editor = true;
+                        } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let q = self.query.to_lowercase();
+                            if let Some(n) = self.notes.iter().find(|(n, t)| !q.is_empty() && (n.to_lowercase().contains(&q) || t.to_lowercase().contains(&q))) {
+                                act = Some(Act::Open(n.0.clone()))
+                            }
+                        }
+                    })); }
+                    if self.side_tab == 1 {
+                        ui.add_space(4.);
+                    }
+                    let q = self.query.to_lowercase();
                     let list_h = (ui.available_height() - 40.).max(80.);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
                         if opts.is_empty() {
@@ -3853,7 +3858,7 @@ impl Notebook {
                         }
                         if q.is_empty() && self.side_tab != 0 {
                             ui.add_space(8.);
-                            ui.label(muted("Type above to search all notes."));
+                            ui.label(muted("Type to search all notes. Esc closes search."));
                             return;
                         }
                         if q.is_empty() {

@@ -11,7 +11,7 @@ import { Trash } from "./components/Trash";
 import { Welcome } from "./components/Welcome";
 import { StoreProvider, useStore, type Theme } from "./store";
 import { applyTheme, type Seed } from "./theme";
-import { UIProvider } from "./ui";
+import { UIProvider, useUI } from "./ui";
 
 export function App() {
   return (
@@ -62,9 +62,30 @@ function useTheme(theme: Theme, accent: Seed, textSize: number) {
   }, [textSize]);
 }
 
+/** Once a day, look for a newer release and offer it in a snackbar. */
+function useUpdateNotice() {
+  const s = useStore();
+  const ui = useUI();
+  useEffect(() => {
+    const KEY = "emerald.updateChecked";
+    if (Date.now() - Number(localStorage.getItem(KEY) ?? 0) < 86_400_000) return;
+    const t = setTimeout(() => {
+      api
+        .updateCheck()
+        .then((u) => {
+          localStorage.setItem(KEY, String(Date.now()));
+          if (u && !u.older) ui.toast(`Emerald ${u.version} is available`, { label: "View", run: () => s.setOverlay({ kind: "settings", section: "updates" }) });
+        })
+        .catch(() => undefined);
+    }, 5_000);
+    return () => clearTimeout(t);
+  }, []);
+}
+
 function Shell({ onVaultsChanged }: { onVaultsChanged: () => void }) {
   const s = useStore();
   useTheme(s.settings.theme, s.settings.accent, s.settings.textSize);
+  useUpdateNotice();
   // Switching or removing a vault re-runs the boot step so the whole state starts fresh.
   useEffect(() => {
     if (s.view.current !== s.vault || s.view.vaults.length === 0) onVaultsChanged();

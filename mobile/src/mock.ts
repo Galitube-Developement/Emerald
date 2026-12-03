@@ -26,11 +26,25 @@ const links = (from: string, t: string) => [...new Set([...t.matchAll(/\[\[([^\]
 
 export function installMock() {
   let synced = true;
+  let channel = "Nightly";
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, string>;
     switch (cmd) {
       case "app_state":
-        return { vaults: [{ name: "Notes", notes: files.size, server: synced ? "https://notes.example.org" : null, serverVault: "Notes" }], current: "Notes", version: "0.1.0" };
+        return { vaults: [{ name: "Notes", notes: files.size, server: synced ? "https://notes.example.org" : null, serverVault: "Notes" }], current: "Notes", version: "2.4.0-nightly.37", channel };
+      case "update_check":
+        return {
+          version: "2.4.0-nightly.38",
+          page: "https://github.com/Galitube-Developement/Emerald/releases",
+          changes: [["2.4.0-nightly.38", "- The search field appears when you tap **Search**\n- In-app updates on Android"]],
+          older: false,
+          installable: true,
+        };
+      case "update_channel":
+        channel = (args as { channel: string }).channel;
+        return null;
+      case "update_install":
+        return new Promise((r) => setTimeout(() => r("installing"), 1200));
       case "vault_restore":
         return "Notes";
       case "tree":
