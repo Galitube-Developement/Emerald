@@ -19,6 +19,17 @@ tap "Scan QR code" b; sleep 4; shot 03-after-scan-tap
 tap "While using the app" c || tap "Allow" d; sleep 5; shot 04-after-allow
 sleep 6; shot 05-later
 adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" > out/top.txt
+adb shell pidof dev.emerald.mobile > out/alive-after-scan.txt || echo DEAD > out/alive-after-scan.txt
+adb shell input keyevent 4; sleep 3; shot 06-after-back
+# The layout fixes, in dark mode.
+adb shell cmd uimode night yes
+adb shell am force-stop dev.emerald.mobile; adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 15
+tap "Start writing" e; sleep 6; shot 07-note
+adb shell input keyevent 4; sleep 3; shot 08-home
+tap "Notes" f; sleep 3; shot 09-notes
+tap "More" g; sleep 3; shot 10-more
+tap "Search" h; sleep 4; shot 11-search-keyboard
+adb shell input keyevent 4; sleep 3; shot 12-search-keyboard-closed
 adb shell pidof dev.emerald.mobile || echo "::error::app process is gone after opening the scanner"
 adb logcat -d -b crash > out/crash.txt; adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|Exception|barcodescanner|camera" out/logcat.txt | head -80 > out/interesting.txt
