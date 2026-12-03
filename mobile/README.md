@@ -7,33 +7,33 @@ private storage and sync with any Emerald Server.
 
 ## Features
 
-- Home screen with recently opened and recently edited notes; Back in a note returns along the links you followed, then home
+- Bottom navigation: Home (recent notes), Notes (file tree, with the Trash at the end), Search, More (graph, commands, vaults, sync, settings); Back in a note returns along the links you followed, then home
 - Vaults: start writing, create empty vaults, open a vault from your server, switch and remove vaults
 - Files tree with folders, sorting (name, last edited, created) and folding
-- Markdown editor with a formatting bar above the keyboard, lists that continue on Enter, and `[[` note suggestions
-- Preview with `[[links]]`, `#tags`, tappable checkboxes and outgoing-link chips
-- Search (paths, text, `#tags`), Tags tab, command palette, daily notes (`Daily/YYYY-MM-DD.md`)
+- Live-preview editor: Markdown shows only on the line you're editing; `[[links]]`, `#tags` and checkboxes stay tappable; an "Open …" chip when the cursor is in a link
+- Formatting bar above the keyboard (long-press a button for its name), lists that continue on Enter, `[[` note suggestions, outgoing-link chips
+- Search (paths, text, `#tags`), command palette (notes, text, theme, text size, Sync now, Trash), daily notes (`Daily/YYYY-MM-DD.md`)
 - Links, backlinks with context, and outline in a bottom sheet
 - Graph view with folder colours and a "This note" local graph
 - Trash in the vault's `.trash` folder (same layout as the desktop, so either can restore)
 - Sync: scan the QR code from a computer's Settings › Sync › Add another device, pair with a one-time code or address + token, named or main server vault, live updates
 - In-app updates: Settings › Updates checks GitHub releases (Stable, Beta or Nightly), verifies the APK against the release's SHA256SUMS and opens Android's installer
   (Emerald Server 2.2+), "Add another device" codes, and part-by-part conflict Compare
-- Material Design 3: colour roles from one seed colour (six accents to pick), M3 components (navigation drawer, FAB, bottom sheets, dialogs, snackbars, switches, segmented buttons, ripples), light, dark or system theme, text size, readable line length, monospace editor
+- Material Design 3: colour roles from one seed colour (six accents to pick), M3 components (navigation bar, FAB, bottom sheets, dialogs, snackbars, switches, segmented buttons, ripples), light, dark or system theme, text size, readable line length, monospace editor
 
 ## Gestures
 
 | Gesture | Action |
 | --- | --- |
-| Swipe in from the left edge | Open the sidebar (follows your finger); swipe left to close |
+| Swipe in from the left edge | Open your notes |
 | Swipe a note or folder to the left | Move it to the Trash, with Undo |
 | Long-press a note or folder | Rename, move, duplicate, copy link, new note here… |
 | Pull down on the note list | Sync now |
-| Fling sideways in Preview | Back / forward through opened notes |
-| Long-press a link in Preview | Peek at the note |
+| Fling sideways in a note | Back / forward through opened notes |
+| Long-press a link in a note | Peek at the note |
 | Graph: drag, pinch, tap, double-tap | Pan, zoom, select, open |
 | Drag a sheet down by its handle | Close it |
-| Android back button | Closes sheets and the sidebar, then goes back through notes |
+| Android back button | Closes sheets, then goes back through notes |
 
 ## Develop
 

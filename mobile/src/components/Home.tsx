@@ -44,12 +44,12 @@ export function Home() {
     <div className="home">
       <div className="chips">
         {chip("today", "Today", s.daily)}
-        {chip("search", "Search", () => window.dispatchEvent(new CustomEvent("emerald:search", { detail: "" })))}
+        {chip("search", "Search", () => s.browse("search", ""))}
         {chip("graph", "Graph", () => s.setOverlay({ kind: "graph" }))}
       </div>
       {s.notes.length === 0 ? (
         <Empty icon="note" title="No notes yet">
-          <p className="muted">Tap the pencil to write your first note.</p>
+          <p className="muted">Tap + to write your first note.</p>
         </Empty>
       ) : (
         <>
@@ -65,7 +65,7 @@ export function Home() {
               {edited.map(row)}
             </section>
           )}
-          <button className="wide ghost" onClick={() => s.setDrawer(true)}>
+          <button className="wide ghost" onClick={() => s.setTab("notes")}>
             All notes
           </button>
         </>

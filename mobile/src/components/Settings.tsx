@@ -131,7 +131,7 @@ function SyncSection() {
   }
   return (
     <div className="section">
-      <p className="muted">Keep this vault in sync with your own Emerald server. Nothing is sent anywhere else.</p>
+      <p className="muted">Keep this vault in sync with your other devices. Nothing is sent anywhere else.</p>
       {busy ? (
         <p className="muted">Uploading and downloading notes…</p>
       ) : creds ? (
@@ -199,7 +199,6 @@ function AppearanceSection() {
       </div>
       <Toggle label="Readable line length" hint="Keep lines short on wide screens and tablets" on={st.readable} set={(v) => s.setSettings({ readable: v })} />
       <Toggle label="Monospace editor" hint="Write in a fixed-width font" on={st.monoEditor} set={(v) => s.setSettings({ monoEditor: v })} />
-      <Toggle label="Open notes in Preview" hint="Show the rendered note first; tap the pencil to edit" on={st.openInPreview} set={(v) => s.setSettings({ openInPreview: v })} />
     </div>
   );
 }

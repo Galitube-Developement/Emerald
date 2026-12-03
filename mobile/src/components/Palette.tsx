@@ -1,10 +1,10 @@
-// Command palette: jump to any note (recent first) or run any command, like Ctrl+P on
-// the desktop.
+// Command palette: jump to any note (recent first), run any command or change a setting,
+// like Ctrl+P on the desktop. The last row searches the notes' text for what was typed.
 import { useMemo, useRef, useState, useEffect } from "react";
 import { folderOf, fuzzy, leaf, stem } from "../api";
 import { Icon, type IconName } from "../icons";
 import { useStore } from "../store";
-import { useBack } from "../ui";
+import { useBack, useUI } from "../ui";
 
 interface Cmd {
   icon: IconName;
@@ -14,6 +14,7 @@ interface Cmd {
 
 export function Palette() {
   const s = useStore();
+  const ui = useUI();
   const [q, setQ] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const close = () => s.setOverlay(null);
@@ -24,13 +25,18 @@ export function Palette() {
     { icon: "plus", label: "New note", run: () => s.newNote() },
     { icon: "folderPlus", label: "New folder", run: () => s.newFolder() },
     { icon: "today", label: "Open today's note", run: s.daily },
-    { icon: "search", label: "Search notes", run: () => window.dispatchEvent(new CustomEvent("emerald:search", { detail: "" })) },
+    { icon: "search", label: "Search notes", run: () => s.browse("search", "") },
     { icon: "graph", label: "Graph view", run: () => s.setOverlay({ kind: "graph" }) },
     { icon: "sync", label: "Sync now", run: () => s.syncNow() },
     { icon: "trash", label: "Trash", run: () => s.setOverlay({ kind: "trash" }) },
     { icon: "vault", label: "Switch vault", run: () => s.setOverlay({ kind: "settings", section: "vaults" }) },
     { icon: "cloud", label: "Sync settings", run: () => s.setOverlay({ kind: "settings", section: "sync" }) },
     { icon: "theme", label: "Appearance", run: () => s.setOverlay({ kind: "settings", section: "appearance" }) },
+    { icon: "theme", label: "Dark theme", run: () => s.setSettings({ theme: "dark" }) },
+    { icon: "theme", label: "Light theme", run: () => s.setSettings({ theme: "light" }) },
+    { icon: "theme", label: "Theme: follow the system", run: () => s.setSettings({ theme: "system" }) },
+    { icon: "text", label: "Larger text", run: () => textSize(1) },
+    { icon: "text", label: "Smaller text", run: () => textSize(-1) },
     { icon: "settings", label: "Settings", run: () => s.setOverlay({ kind: "settings" }) },
     ...(s.open
       ? ([
@@ -40,6 +46,12 @@ export function Palette() {
         ] as Cmd[])
       : []),
   ];
+
+  function textSize(d: number) {
+    const v = Math.max(13, Math.min(24, s.settings.textSize + d));
+    s.setSettings({ textSize: v });
+    ui.toast(`Text size ${v}`);
+  }
 
   const recent = useMemo(() => {
     const files = new Map(s.tree.files.map((f) => [f.path, f.modified]));
@@ -104,6 +116,18 @@ export function Palette() {
               <span>{r.c.label}</span>
             </button>
           ),
+        )}
+        {q.trim() && (
+          <button
+            className="palette-row cmd"
+            onClick={() => {
+              close();
+              s.browse("search", q.trim());
+            }}
+          >
+            <Icon name="search" size={18} />
+            <span>Search notes for “{q.trim()}”</span>
+          </button>
         )}
       </div>
     </div>

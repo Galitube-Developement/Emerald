@@ -111,6 +111,9 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
         <label>
           Server token
           <input value={token} type="password" autoCapitalize="none" autoCorrect="off" onChange={(e) => setToken(e.target.value)} />
+          <span className="muted small">
+            The token from the server's settings, at least 32 characters{token.trim() ? ` (${token.trim().length} so far)` : ""}.
+          </span>
         </label>
       )}
       {problem && <p className="error-text">{problem}</p>}
