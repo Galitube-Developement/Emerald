@@ -16,6 +16,9 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- Connect your phone by scanning a QR code: **Settings › Sync › Add another device** on the computer now shows a QR code next to the pairing code. In the Android app, tap **Scan QR code** on the first-start screen, in **Settings › Sync** or under **Settings › Vaults › Open from server**. It fills in the address and code, pairs, and picks the same vault as the computer.
+- Sync phone and computer without a separate server: turning on **Settings › Sync › This computer is the server** shows the QR code for your phone straight away. Both sync while they are on the same network and Emerald is open on the computer.
+- `emerald-server --pair --public-url https://notes.example.org` also prints the QR code in the terminal.
 - Switching the update channel offers that channel's newest version, even an older one: going back from Beta or Nightly to Stable can install the stable version again. Emerald warns first that this reinstalls it and that newer features won't be there.
 - Emerald looks the same in light and dark mode on Windows: a window that started in light mode used to lose Emerald's spacing and text sizes.
 - Background sync: after you close the last window, Emerald keeps your vaults in sync (and keeps serving your other devices, if this computer is their server). On Windows it sits in the notification area; on macOS and Linux it runs without a window until you open Emerald again. Turn it off in **Settings › System**.

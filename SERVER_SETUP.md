@@ -207,7 +207,15 @@ emerald-server --folder "/path/to/server-vault" --pair
 # Pairing code: K7QM-9XAT (works once, for 10 minutes)
 ```
 
-On the new device, open **Settings › Sync › Pair with a code**, enter the server's address and the code, and press **Pair**. Emerald receives the token from the server, lists its vaults, and you press **Connect**. A device that already syncs can make more codes at any time with **Settings › Sync › Add another device**. Each code works once and expires after ten minutes; after ten wrong codes in a minute the server stops accepting codes for a minute. Pairing hands the device the server token, so it has the same access as any other client.
+Add `--public-url` with the address other devices use, and the server also prints a QR code that the Android app scans (**Scan QR code**) to fill in the address and code by itself:
+
+```bash
+emerald-server --folder "/path/to/server-vault" --pair --public-url https://notes.example.org
+```
+
+The QR code holds the address and the one-time code, never the token.
+
+On the new device, open **Settings › Sync › Pair with a code**, enter the server's address and the code, and press **Pair**. Emerald receives the token from the server, lists its vaults, and you press **Connect**. A device that already syncs can make more codes at any time with **Settings › Sync › Add another device**, which also shows the code as a QR code for phones. Each code works once and expires after ten minutes; after ten wrong codes in a minute the server stops accepting codes for a minute. Pairing hands the device the server token, so it has the same access as any other client.
 
 ## 3. Connect over a network
 
