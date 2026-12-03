@@ -52,5 +52,9 @@ tray-icon = "0.21"
 winreg = "0.55"
 windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
 
+[dev-dependencies]
+# Decodes QR codes in tests, to prove the pairing QR scans back to its link.
+rqrr = "0.9"
+
 [build-dependencies]
 winresource = "0.1"

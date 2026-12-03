@@ -120,6 +120,18 @@ mod tests {
     }
 
     #[test]
+    fn qr_decodes_back_to_the_link() {
+        let link = pair_link("http://192.168.1.20:7878", "K7QM-9XAT", Some("My Notes & Ideas"));
+        let (side, dark) = qr_modules(&link);
+        let scale = 4;
+        let mut img = rqrr::PreparedImage::prepare_from_greyscale(side * scale, side * scale, |x, y| if dark[(y / scale) * side + x / scale] { 0 } else { 255 });
+        let grids = img.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let (_, text) = grids[0].decode().unwrap();
+        assert_eq!(text, link);
+    }
+
+    #[test]
     fn terminal_qr_has_one_line_per_two_rows() {
         let (side, _) = qr_modules("x");
         assert_eq!(qr_terminal("x").lines().count(), side.div_ceil(2));

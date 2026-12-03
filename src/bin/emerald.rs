@@ -1569,6 +1569,13 @@ fn start_host(h: &HostPrefs) -> Result<()> {
     *slot = Some((state, h.port));
     Ok(())
 }
+/// A QR code as a texture: one pixel per module, drawn sharp at any size. Black on white
+/// in both themes, because scanners expect dark modules on a light background.
+fn qr_texture(ctx: &egui::Context, text: &str) -> egui::TextureHandle {
+    let (side, dark) = emerald::pairlink::qr_modules(text);
+    let pixels = dark.iter().map(|&d| if d { Color32::BLACK } else { Color32::WHITE }).collect();
+    ctx.load_texture("pairing-qr", egui::ColorImage { size: [side, side], pixels }, egui::TextureOptions::NEAREST)
+}
 /// This computer's address on the local network, as other devices would type it.
 fn lan_address() -> Option<std::net::IpAddr> {
     // Connecting a UDP socket sends nothing; it only asks the OS which interface it would use.
@@ -2086,6 +2093,8 @@ struct Notebook {
     /// A pairing code this device made for another one, and when.
     issued: Option<(String, Instant)>,
     issue_rx: Option<mpsc::Receiver<Result<String>>>,
+    /// The QR code drawn for the current pairing link, and the link it shows.
+    qr: Option<(String, egui::TextureHandle)>,
     /// For each changed part in the conflict view: 0 other computer, 1 this one, 2 both.
     merge_picks: Vec<u8>,
     // graph
@@ -2233,6 +2242,7 @@ impl Notebook {
             pair_rx: None,
             issued: None,
             issue_rx: None,
+            qr: None,
             merge_picks: Vec::new(),
             gpos: BTreeMap::new(),
             gzoom: 1.,
@@ -5683,7 +5693,7 @@ impl Notebook {
     fn host_section(&mut self, ui: &mut egui::Ui, result: &mut Result<()>) {
         let p = pal();
         let Some(h) = self.prefs.host.clone() else {
-            ui.label("Emerald keeps a second copy of your vaults in a folder on this computer and shares it with your other devices on the same network. They sync whenever this computer is on with Emerald open.");
+            ui.label("Emerald keeps a second copy of your vaults in a folder on this computer and shares it with your other devices on the same network, like your phone. They sync whenever this computer is on with Emerald open.");
             ui.add_space(4.);
             ui.label(egui::RichText::new("Works on your home or office network. To sync from anywhere, run emerald-server on an always-on machine instead (see SERVER_SETUP.md).").small().color(p.muted));
             ui.add_space(8.);
@@ -5744,7 +5754,10 @@ impl Notebook {
                 Ok(()) => {
                     self.prefs.host = Some(h.clone());
                     self.save_prefs();
-                    return self.connect_to_host(&h);
+                    self.connect_to_host(&h)?;
+                    // Show the QR code for the phone straight away.
+                    self.issue_code();
+                    return Ok(());
                 }
                 Err(e) => last = Some(e),
             }
@@ -5806,28 +5819,55 @@ impl Notebook {
             self.issued = None;
             return;
         }
-        let server = sync::current(&self.vault).map(|c| c.0).unwrap_or_default();
-        let address = match (server.starts_with("http://127.0.0.1:"), lan_address()) {
+        let (server, vault) = sync::current(&self.vault).map(|c| (c.0, c.1)).unwrap_or_default();
+        let local = server.starts_with("http://127.0.0.1:") || server.starts_with("http://localhost:");
+        let address = match (local, lan_address()) {
             (true, Some(ip)) => format!("http://{ip}:{}", server.rsplit(':').next().unwrap_or("7878")),
             _ => server,
         };
+        // A loopback address is useless to another device, so no QR code for it.
+        let reachable = !address.starts_with("http://127.0.0.1:") && !address.starts_with("http://localhost:");
+        let link = emerald::pair_link(&address, &code, vault.as_deref());
+        let qr = reachable.then(|| {
+            if self.qr.as_ref().is_none_or(|(l, _)| *l != link) {
+                self.qr = Some((link.clone(), qr_texture(ui.ctx(), &link)));
+            }
+            self.qr.as_ref().map(|(_, t)| t.clone()).expect("just set")
+        });
         ui.add_space(8.);
         egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.accent)).corner_radius(8).inner_margin(12).show(ui, |ui| {
-            ui.label(egui::RichText::new("On the new device, open Settings › Sync › Pair with a code and enter:").color(p.text));
-            ui.add_space(4.);
-            egui::Grid::new("pairing").num_columns(2).spacing([12., 6.]).show(ui, |ui| {
-                ui.label(muted("Address"));
-                ui.label(egui::RichText::new(&address).monospace().size(15.).color(p.text));
-                ui.end_row();
-                ui.label(muted("Code"));
-                ui.label(egui::RichText::new(&code).monospace().size(22.).strong().color(p.accent));
-                ui.end_row();
-            });
-            ui.horizontal(|ui| {
-                if ui.small_button("Copy both").clicked() {
-                    ui.ctx().copy_text(format!("{address}  {code}"));
+            ui.horizontal_top(|ui| {
+                if let Some(t) = &qr {
+                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(180.)).corner_radius(6))
+                        .on_hover_text("Scan with Emerald on your phone: Settings › Sync › Scan QR code");
+                    ui.add_space(12.);
                 }
-                ui.label(egui::RichText::new(format!("Works once, for {} more min.", left.as_secs() / 60 + 1)).small().color(p.muted));
+                ui.vertical(|ui| {
+                    let how = if qr.is_some() {
+                        "Scan the code with Emerald on your phone, or open Settings › Sync › Pair with a code on the new device and enter:"
+                    } else {
+                        "On the new device, open Settings › Sync › Pair with a code and enter:"
+                    };
+                    ui.label(egui::RichText::new(how).color(p.text));
+                    ui.add_space(4.);
+                    egui::Grid::new("pairing").num_columns(2).spacing([12., 6.]).show(ui, |ui| {
+                        ui.label(muted("Address"));
+                        ui.label(egui::RichText::new(&address).monospace().size(15.).color(p.text));
+                        ui.end_row();
+                        ui.label(muted("Code"));
+                        ui.label(egui::RichText::new(&code).monospace().size(22.).strong().color(p.accent));
+                        ui.end_row();
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Copy both").clicked() {
+                            ui.ctx().copy_text(format!("{address}  {code}"));
+                        }
+                        ui.label(egui::RichText::new(format!("Works once, for {} more min.", left.as_secs() / 60 + 1)).small().color(p.muted));
+                    });
+                    if !reachable {
+                        ui.label(egui::RichText::new("This computer isn't on a network, so other devices can't reach it yet. Connect to Wi-Fi or a network cable.").small().color(p.amber));
+                    }
+                });
             });
         });
         ui.ctx().request_repaint_after(Duration::from_secs(20));
