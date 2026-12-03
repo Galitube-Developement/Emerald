@@ -1677,3 +1677,12 @@ mark {
 .home > .wide {
   margin-top: 16px;
 }
+/* The drawer's bottom bar stays at the bottom: empty tabs (no tags, no search yet) fill
+   the space like the lists do. */
+.drawer > .empty {
+  flex: 1;
+  justify-content: center;
+}
+.drawer-foot {
+  margin-top: auto;
+}
