@@ -30,6 +30,8 @@ walkdir = "2"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-haptics = "2"
+# Camera QR scanning for pairing (Android and iOS only). 2.x matches Tauri 2.12; 3.x is alpha.
+tauri-plugin-barcode-scanner = "2"
 
 [dev-dependencies]
 tempfile = "3"

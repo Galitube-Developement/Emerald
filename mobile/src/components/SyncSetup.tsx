@@ -1,14 +1,16 @@
 // Connect to an Emerald server: pair with a one-time code or enter address and token,
 // then pick the server vault. Used by Settings › Sync and by the first-start screen.
 import { useState } from "react";
-import { api, errText } from "../api";
+import { api, canScan, errText, scanQr } from "../api";
+import { parsePairLink } from "../pairlink";
 import { Icon } from "../icons";
 import { useUI } from "../ui";
 
 export type Credentials = { server: string; token: string | null };
 
-/** Step 1: reach the server. Calls `onReady` with the server's named vaults. */
-export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, vaults: string[]) => void; busyLabel?: string }) {
+/** Step 1: reach the server. Calls `onReady` with the server's named vaults and, after
+ *  scanning a QR code that names one, the vault to use. */
+export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, vaults: string[], vault?: string) => void; busyLabel?: string }) {
   const ui = useUI();
   const [mode, setMode] = useState<"code" | "token">("code");
   const [server, setServer] = useState("");
@@ -16,13 +18,47 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const pair = async (server: string, code: string, vault?: string) => {
+    const vaults = await api.syncPair(server, code);
+    onReady({ server, token: null }, vaults, vault);
+  };
+  const scan = async () => {
+    setProblem(null);
+    let text: string | null;
+    try {
+      text = await scanQr();
+    } catch (e) {
+      setProblem(errText(e));
+      return;
+    }
+    if (text === null) return;
+    const link = parsePairLink(text);
+    if (!link) {
+      setProblem("That QR code isn't from Emerald. On the computer, open Settings › Sync › Add another device.");
+      return;
+    }
+    setServer(link.server);
+    if (!link.code) {
+      ui.toast("No pairing code in that QR code. Enter one below");
+      return;
+    }
+    setMode("code");
+    setCode(link.code);
+    setBusy(true);
+    try {
+      await pair(link.server, link.code, link.vault ?? undefined);
+    } catch (e) {
+      setProblem(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const go = async () => {
     setBusy(true);
     setProblem(null);
     try {
       if (mode === "code") {
-        const vaults = await api.syncPair(server, code);
-        onReady({ server, token: null }, vaults);
+        await pair(server, code);
       } else {
         const [msg, vaults] = await api.syncTest(server, token, null);
         ui.toast(msg);
@@ -36,6 +72,15 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
   };
   return (
     <div className="form">
+      {canScan && (
+        <>
+          <button className="primary wide" disabled={busy} onClick={scan}>
+            <Icon name="qr" size={18} />
+            Scan QR code
+          </button>
+          <span className="muted small">Or enter the address and code below.</span>
+        </>
+      )}
       <div className="segmented wide">
         <button className={mode === "code" ? "on" : ""} onClick={() => setMode("code")}>
           {mode === "code" && <Icon name="check" size={18} />}
@@ -63,7 +108,7 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
         </label>
       )}
       {problem && <p className="error-text">{problem}</p>}
-      <button className="primary wide" disabled={busy || !server.trim() || (mode === "code" ? !code.trim() : token.trim().length < 32)} onClick={go}>
+      <button className={canScan ? "wide" : "primary wide"} disabled={busy || !server.trim() || (mode === "code" ? !code.trim() : token.trim().length < 32)} onClick={go}>
         {busy ? (busyLabel ?? "Connecting…") : "Continue"}
       </button>
     </div>

@@ -1,6 +1,7 @@
 // Line icons in the style of the desktop client's assets/icons, drawn at 24×24.
 const paths: Record<string, string> = {
   menu: "M4 6h16M4 12h16M4 18h16",
+  qr: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2M14 18h2v2M18 18h2v2h-2",
   search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4",
   plus: "M12 5v14M5 12h14",
   note: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6",

@@ -107,6 +107,18 @@ export function installMock() {
         return null;
       case "plugin:event|listen":
         return 1;
+      // Scanning a QR code from a computer's Settings › Sync › Add another device.
+      case "plugin:barcode-scanner|check_permissions":
+      case "plugin:barcode-scanner|request_permissions":
+        return { camera: "granted" };
+      case "plugin:barcode-scanner|scan":
+        return new Promise((r) =>
+          setTimeout(() => r({ content: "emerald://pair?server=http%3A%2F%2F192.168.1.20%3A7878&code=K7QM-9XAT&vault=Work", format: "QR_CODE" }), 600),
+        );
+      case "sync_pair":
+        return new Promise((r) => setTimeout(() => r(["Notes", "Work"]), 500));
+      case "vault_from_server":
+        return new Promise((r) => setTimeout(() => r({ vault: "Work", message: "Downloaded 3 notes" }), 500));
       default:
         return null;
     }

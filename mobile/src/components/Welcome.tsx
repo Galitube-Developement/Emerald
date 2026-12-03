@@ -28,11 +28,12 @@ export function Welcome({ onDone, hasVaults }: { onDone: () => void; hasVaults: 
       ui.error(e);
     }
   };
-  const download = async (vault: string | null) => {
-    if (!creds) return;
+  // `from` is passed when a scanned QR code picks the vault before the state has updated.
+  const download = async (vault: string | null, from = creds) => {
+    if (!from) return;
     setStep("busy");
     try {
-      const r = await api.vaultFromServer(creds.c.server, creds.c.token, vault);
+      const r = await api.vaultFromServer(from.c.server, from.c.token, vault);
       ui.toast(r.message);
       onDone();
     } catch (e) {
@@ -74,7 +75,14 @@ export function Welcome({ onDone, hasVaults }: { onDone: () => void; hasVaults: 
       )}
       {step === "server" && (
         <div className="choices">
-          <ConnectForm onReady={(c, vaults) => (setCreds({ c, vaults }), setStep("pick"))} />
+          <ConnectForm
+            onReady={(c, vaults, vault) => {
+              const from = { c, vaults };
+              setCreds(from);
+              setStep("pick");
+              if (vault && vaults.includes(vault)) void download(vault, from);
+            }}
+          />
           <button className="ghost wide" onClick={() => setStep("start")}>
             Back
           </button>

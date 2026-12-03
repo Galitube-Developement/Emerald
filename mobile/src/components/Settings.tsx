@@ -67,11 +67,12 @@ function SyncSection() {
   const load = () => api.syncInfo().then(setInfo);
   useEffect(() => void load(), []);
 
-  const connect = async (vault: string | null, create: boolean) => {
-    if (!creds) return;
+  // `from` is passed when a scanned QR code picks the vault before the state has updated.
+  const connect = async (vault: string | null, create: boolean, from = creds) => {
+    if (!from) return;
     setBusy(true);
     try {
-      const r = await api.syncConnect(creds.c.server, creds.c.token, vault, create);
+      const r = await api.syncConnect(from.c.server, from.c.token, vault, create);
       haptic.success();
       ui.toast(`Connected. ${r.message}`);
       setCreds(null);
@@ -136,7 +137,13 @@ function SyncSection() {
       ) : creds ? (
         <VaultChoice vaults={creds.vaults} allowCreate={s.vault ?? ""} onPick={connect} />
       ) : (
-        <ConnectForm onReady={(c, vaults) => setCreds({ c, vaults })} />
+        <ConnectForm
+          onReady={(c, vaults, vault) => {
+            const from = { c, vaults };
+            setCreds(from);
+            if (vault && vaults.includes(vault)) void connect(vault, false, from);
+          }}
+        />
       )}
     </div>
   );
@@ -243,11 +250,11 @@ function VaultsSection() {
       ui.error(e);
     }
   };
-  const download = async (vault: string | null) => {
-    if (!fromServer) return;
+  const download = async (vault: string | null, from = fromServer) => {
+    if (!from) return;
     setBusy(true);
     try {
-      const r = await api.vaultFromServer(fromServer.c.server, fromServer.c.token, vault);
+      const r = await api.vaultFromServer(from.c.server, from.c.token, vault);
       ui.toast(`Downloaded. ${r.message}`);
       setFromServer(null);
       setAdding(false);
@@ -268,7 +275,13 @@ function VaultsSection() {
         ) : fromServer ? (
           <VaultChoice vaults={fromServer.vaults} onPick={(v) => download(v)} />
         ) : (
-          <ConnectForm onReady={(c, vaults) => setFromServer({ c, vaults })} />
+          <ConnectForm
+            onReady={(c, vaults, vault) => {
+              const from = { c, vaults };
+              setFromServer(from);
+              if (vault && vaults.includes(vault)) void download(vault, from);
+            }}
+          />
         )}
         <button className="wide ghost" onClick={() => setAdding(false)}>
           Cancel

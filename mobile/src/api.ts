@@ -176,6 +176,32 @@ export function fuzzy(hay: string, q: string): number | null {
   return 500 - gaps - h.length;
 }
 
+/** Whether this device can scan QR codes (the camera plugin exists only on phones). */
+export const canScan = /Android|iPhone|iPad/i.test(navigator.userAgent);
+
+/** Open the camera and return the text of the first QR code seen, or null when the
+ *  person backs out. Throws when camera access is refused. */
+export async function scanQr(): Promise<string | null> {
+  const bs = await import("@tauri-apps/plugin-barcode-scanner");
+  let state: string | null | undefined;
+  try {
+    state = await bs.checkPermissions();
+    if (state !== "granted") state = await bs.requestPermissions();
+  } catch {
+    state = null;
+  }
+  if (state === null || state === undefined) throw new Error("The camera can't be opened on this device. Enter the address and code instead.");
+  if (state !== "granted") throw new Error("Emerald needs the camera to scan the code. Allow it in Android's app settings, or enter the code instead.");
+  try {
+    const r = await bs.scan({ windowed: false, formats: [bs.Format.QRCode] });
+    return r.content || null;
+  } catch (e) {
+    // Backing out of the camera view rejects with "cancelled".
+    if (/cancel/i.test(errText(e))) return null;
+    throw e;
+  }
+}
+
 export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }

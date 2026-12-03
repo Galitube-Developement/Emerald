@@ -666,7 +666,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init()).plugin(tauri_plugin_opener::init());
     #[cfg(mobile)]
     {
-        builder = builder.plugin(tauri_plugin_haptics::init());
+        builder = builder.plugin(tauri_plugin_haptics::init()).plugin(tauri_plugin_barcode_scanner::init());
     }
     #[cfg(target_os = "android")]
     {
