@@ -12,6 +12,7 @@ const seed: Record<string, string> = {
   "Reading/Deep Work.md": "# Deep Work\n\n> Focus is a skill.\n\n```rust\nfn main() {}\n```\n",
 };
 Object.entries(seed).forEach(([k, v], i) => files.set(k, { text: v, modified: now - i * 3600_000 }));
+const trashed = new Map<string, { path: string; text: string; modified: number }>();
 const dirs = new Set(["Projects/", "Daily/", "Reading/", "Archive/"]);
 
 const tags = (t: string) => [...new Set([...t.matchAll(/(?:^|\s)#([\p{L}\p{N}_/-]*\p{L}[\p{L}\p{N}_/-]*)/gu)].map((m) => "#" + m[1].toLowerCase()))];
@@ -25,12 +26,15 @@ const resolve = (from: string, target: string) => {
 const links = (from: string, t: string) => [...new Set([...t.matchAll(/\[\[([^\]|#\n]+)/g)].map((m) => resolve(from, m[1])))];
 
 export function installMock() {
-  let synced = true;
+  // ?fresh starts without a vault, to see the first-start screen.
+  let fresh = new URLSearchParams(location.search).has("fresh");
+  let synced = !fresh;
   let channel = "Nightly";
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, string>;
     switch (cmd) {
       case "app_state":
+        if (fresh) return { vaults: [], current: null, version: "2.4.0-nightly.37", channel };
         return { vaults: [{ name: "Notes", notes: files.size, server: synced ? "https://notes.example.org" : null, serverVault: "Notes" }], current: "Notes", version: "2.4.0-nightly.37", channel };
       case "update_check":
         return {
@@ -46,7 +50,13 @@ export function installMock() {
       case "update_install":
         return new Promise((r) => setTimeout(() => r("installing"), 1200));
       case "vault_restore":
-        return "Notes";
+        return fresh ? null : "Notes";
+      case "vault_create":
+      case "vault_from_server":
+        fresh = false;
+        return cmd === "vault_create" ? null : { vault: "Notes", message: "Downloaded 5 notes" };
+      case "sync_pair":
+        return new Promise((r, e) => setTimeout(() => (a.code.replace(/[^a-z0-9]/gi, "").length === 8 ? r(["Notes", "Work"]) : e("That pairing code isn't valid or has expired")), 600));
       case "tree":
         return {
           files: [...files.entries()].map(([path, f]) => ({ path, modified: f.modified, created: f.modified, size: f.text.length })),
@@ -75,11 +85,21 @@ export function installMock() {
         }
         return null;
       }
-      case "trash":
+      case "trash": {
+        const file = "20261202-120000-" + a.path.replace(/\//g, "__");
+        const f = files.get(a.path);
+        if (f) trashed.set(file, { path: a.path, ...f });
         files.delete(a.path);
-        return "20261202-120000-" + a.path.replace(/\//g, "__");
+        return file;
+      }
       case "trash_list":
-        return [];
+        return [...trashed.entries()].map(([file, t]) => ({ file, path: t.path, when: "just now" }));
+      case "trash_restore": {
+        const t = trashed.get(a.file);
+        trashed.delete(a.file);
+        if (t) files.set(t.path, { text: t.text, modified: t.modified });
+        return t?.path ?? "";
+      }
       case "backlinks":
         return [...files.entries()].filter(([p, f]) => p !== a.path && links(p, f.text).includes(a.path)).map(([from]) => ({ from, context: "Worked on the roadmap all day" }));
       case "outline":
@@ -102,6 +122,9 @@ export function installMock() {
         return synced ? { server: "https://notes.example.org", serverVault: "Notes" } : null;
       case "sync_now":
         return synced ? { vault: "Notes", message: "Up to date", sent: 0, received: 0, conflicts: 0, receivedFiles: [], skipped: [] } : null;
+      case "sync_connect":
+        synced = true;
+        return { vault: "Notes", message: "Connected. 5 notes uploaded", sent: 5, received: 0, conflicts: 0, receivedFiles: [], skipped: [] };
       case "sync_disconnect":
         synced = false;
         return null;
