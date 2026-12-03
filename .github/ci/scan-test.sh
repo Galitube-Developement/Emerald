@@ -25,11 +25,10 @@ adb shell input keyevent 4; sleep 3; shot 06-after-back
 adb shell cmd uimode night yes
 adb shell am force-stop dev.emerald.mobile; adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 15
 tap "Start writing" e; sleep 6; shot 07-home
-adb shell input keyevent 4; sleep 2; adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 8; shot 08-home-again
 tap "Notes" f; sleep 3; shot 09-notes
 tap "More" g; sleep 3; shot 10-more
 tap "Search" h; sleep 4; shot 11-search-keyboard
-adb shell input keyevent 4; sleep 3; shot 12-search-keyboard-closed
+adb shell input keyevent 111; sleep 3; shot 12-search-keyboard-closed
 adb shell pidof dev.emerald.mobile || echo "::error::app process is gone after opening the scanner"
 adb logcat -d -b crash > out/crash.txt; adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|Exception|barcodescanner|camera" out/logcat.txt | head -80 > out/interesting.txt
