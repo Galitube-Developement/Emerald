@@ -463,12 +463,17 @@ input[type="range"] {
 ::selection {
   background: color-mix(in srgb, var(--md-primary) 35%, transparent);
 }
-/* Formatting bar above the keyboard: an M3 bottom app bar. */
+/* Formatting bar above the keyboard: an M3 bottom app bar. Fixed to the bottom of the
+   window, which shrinks to end at the keyboard while it is open (resizes-content in
+   index.html), so the bar sits on the keyboard, or at the screen bottom without it. */
 .keyboard-bar {
-  position: sticky;
+  position: fixed;
+  left: 0;
+  right: 0;
   bottom: 0;
-  margin: 0 -20px -120px;
+  padding-bottom: env(safe-area-inset-bottom);
   background: var(--md-surface-container);
+  box-shadow: 0 -1px 0 var(--md-outline-variant);
   z-index: 5;
 }
 .keyboard-bar .tools {

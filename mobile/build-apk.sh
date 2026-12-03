@@ -41,6 +41,9 @@ npx tauri android init --ci
 # In-app updates: the Kotlin half of the installer, and permission to hand an APK to
 # Android's package installer.
 cp android/InstallerPlugin.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+# Room for the keyboard under the edge-to-edge window (see the file's comment).
+grep -q 'class MainActivity : TauriActivity' src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/MainActivity.kt
+cp android/MainActivity.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
 manifest=src-tauri/gen/android/app/src/main/AndroidManifest.xml
 grep -q REQUEST_INSTALL_PACKAGES "$manifest" ||
   sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' "$manifest"
