@@ -29,3 +29,19 @@ test("anything else is not a pairing link", () => {
   assert.equal(parsePairLink("emerald://pair?code=K7QM-9XAT"), null);
   assert.equal(parsePairLink("mailto:me@example.org"), null);
 });
+
+// Android WebViews before Chromium 130 parse `emerald://pair?…` with an empty hostname.
+test("reads the link on WebViews with the old URL rules", () => {
+  const Real = globalThis.URL;
+  class OldURL extends Real {
+    get hostname() {
+      return this.protocol === "emerald:" ? "" : super.hostname;
+    }
+  }
+  globalThis.URL = OldURL as typeof URL;
+  try {
+    assert.equal(parsePairLink(desktop)?.vault, "My Notes & Ideas");
+  } finally {
+    globalThis.URL = Real;
+  }
+});

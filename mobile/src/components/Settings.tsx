@@ -141,7 +141,9 @@ function SyncSection() {
           onReady={(c, vaults, vault) => {
             const from = { c, vaults };
             setCreds(from);
-            if (vault && vaults.includes(vault)) void connect(vault, false, from);
+            // Only connect straight away when the QR names the vault this one already is;
+            // otherwise ask, so this vault's notes don't go into another vault by surprise.
+            if (vault && vault === s.vault && vaults.includes(vault)) void connect(vault, false, from);
           }}
         />
       )}

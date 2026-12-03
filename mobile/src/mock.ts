@@ -26,6 +26,7 @@ const links = (from: string, t: string) => [...new Set([...t.matchAll(/\[\[([^\]
 
 export function installMock() {
   let synced = true;
+  let cancelScan = () => {};
   let channel = "Nightly";
   mockIPC((cmd, args) => {
     const a = (args ?? {}) as Record<string, string>;
@@ -112,9 +113,14 @@ export function installMock() {
       case "plugin:barcode-scanner|request_permissions":
         return { camera: "granted" };
       case "plugin:barcode-scanner|scan":
-        return new Promise((r) =>
-          setTimeout(() => r({ content: "emerald://pair?server=http%3A%2F%2F192.168.1.20%3A7878&code=K7QM-9XAT&vault=Work", format: "QR_CODE" }), 600),
-        );
+        // Finds a code after 3 s, unless Back cancels the scan first.
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve({ content: "emerald://pair?server=http%3A%2F%2F192.168.1.20%3A7878&code=K7QM-9XAT&vault=Work", format: "QR_CODE" }), 3000);
+          cancelScan = () => (clearTimeout(t), reject("cancelled"));
+        });
+      case "plugin:barcode-scanner|cancel":
+        cancelScan();
+        return null;
       case "sync_pair":
         return new Promise((r) => setTimeout(() => r(["Notes", "Work"]), 500));
       case "vault_from_server":

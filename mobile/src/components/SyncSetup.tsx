@@ -1,10 +1,10 @@
 // Connect to an Emerald server: pair with a one-time code or enter address and token,
 // then pick the server vault. Used by Settings › Sync and by the first-start screen.
 import { useState } from "react";
-import { api, canScan, errText, scanQr } from "../api";
+import { api, canScan, cancelScan, errText, scanQr } from "../api";
 import { parsePairLink } from "../pairlink";
 import { Icon } from "../icons";
-import { useUI } from "../ui";
+import { useBack, useUI } from "../ui";
 
 export type Credentials = { server: string; token: string | null };
 
@@ -18,6 +18,9 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  // The camera covers the app; Back closes it instead of the screen behind it.
+  useBack(scanning, () => void cancelScan());
   const pair = async (server: string, code: string, vault?: string) => {
     const vaults = await api.syncPair(server, code);
     onReady({ server, token: null }, vaults, vault);
@@ -25,11 +28,14 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
   const scan = async () => {
     setProblem(null);
     let text: string | null;
+    setScanning(true);
     try {
       text = await scanQr();
     } catch (e) {
       setProblem(errText(e));
       return;
+    } finally {
+      setScanning(false);
     }
     if (text === null) return;
     const link = parsePairLink(text);

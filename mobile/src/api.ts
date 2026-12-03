@@ -196,10 +196,17 @@ export async function scanQr(): Promise<string | null> {
     const r = await bs.scan({ windowed: false, formats: [bs.Format.QRCode] });
     return r.content || null;
   } catch (e) {
-    // Backing out of the camera view rejects with "cancelled".
+    // cancelScan() makes the scan reject with "cancelled".
     if (/cancel/i.test(errText(e))) return null;
     throw e;
   }
+}
+
+/** Close the camera view of a running scanQr(), which then returns null. The camera
+ *  view has no close button of its own, so the Back button calls this. */
+export async function cancelScan(): Promise<void> {
+  const bs = await import("@tauri-apps/plugin-barcode-scanner");
+  await bs.cancel().catch(() => undefined);
 }
 
 export function errText(e: unknown): string {
