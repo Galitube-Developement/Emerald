@@ -9,7 +9,7 @@ authors = ["Galitube Productions"]
 # builds this library with `default-features = false` and only uses the sync engine.
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:egui_extras", "dep:egui_commonmark", "dep:image", "dep:rfd", "dep:notify", "dep:trash"]
+desktop = ["dep:eframe", "dep:egui_extras", "dep:egui_commonmark", "dep:image", "dep:rfd", "dep:notify", "dep:trash", "dep:material-colors"]
 
 [[bin]]
 name = "emerald"
@@ -41,6 +41,8 @@ image = { version = "0.25", default-features = false, features = ["png"], option
 rfd = { version = "0.15", optional = true }
 notify = { version = "8", optional = true }
 trash = { version = "5", optional = true }
+# Material 3 colour roles from one seed colour (the same algorithm as the Android app).
+material-colors = { version = "0.4.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["wgpu"], optional = true }

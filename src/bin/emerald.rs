@@ -26,6 +26,8 @@ use std::{
 };
 #[path = "emerald/plugins.rs"]
 mod plugins;
+#[path = "emerald/m3.rs"]
+mod m3;
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
 /// While the user stays away, sync this often to pick up changes from other computers.
@@ -115,66 +117,54 @@ fn main() -> eframe::Result<()> {
 
 // ---------------------------------------------------------------- theme
 
+/// The colours the client paints with: Material 3 colour roles made from the accent the
+/// user picked (see m3.rs), light or dark.
 struct Pal {
+    /// Editor surface.
     bg: Color32,
+    /// Sidebar and side panels (surface container low).
     side: Color32,
     ribbon: Color32,
+    /// Dividers (outline variant).
     line: Color32,
+    /// Borders that must be seen: outlined buttons, text fields (outline).
+    outline: Color32,
     text: Color32,
     muted: Color32,
     hover: Color32,
+    /// Selected rows, tabs and toggles (secondary container), and the text on them.
     sel: Color32,
+    on_sel: Color32,
+    /// Primary: filled buttons, links, the cursor, focus.
     accent: Color32,
+    /// Text on an accent-filled button.
+    on_accent: Color32,
+    /// Dialogs, menus and cards (surface container high).
+    raised: Color32,
     link: Color32,
     red: Color32,
     amber: Color32,
     /// Background and text of code in the editor.
     code_bg: Color32,
     code: Color32,
-    /// Text on an accent-filled button, readable at small sizes (4.5:1 or better).
-    on_accent: Color32,
 }
-const DARK: Pal = Pal {
-    bg: Color32::from_rgb(0x1e, 0x1e, 0x1e),
-    side: Color32::from_rgb(0x26, 0x26, 0x26),
-    ribbon: Color32::from_rgb(0x16, 0x16, 0x16),
-    line: Color32::from_rgb(0x36, 0x36, 0x36),
-    text: Color32::from_rgb(0xda, 0xda, 0xda),
-    muted: Color32::from_rgb(0x99, 0x99, 0x99),
-    hover: Color32::from_rgb(0x2f, 0x2f, 0x2f),
-    sel: Color32::from_rgb(0x3a, 0x3a, 0x3a),
-    accent: Color32::from_rgb(0x2f, 0xb5, 0x83),
-    link: Color32::from_rgb(0x46, 0xd1, 0x9c),
-    red: Color32::from_rgb(0xe5, 0x53, 0x4b),
-    amber: Color32::from_rgb(0xf0, 0xa7, 0x3a),
-    code_bg: Color32::from_rgb(0x2a, 0x2a, 0x2a),
-    code: Color32::from_rgb(0xe6, 0xc0, 0x8a),
-    on_accent: Color32::from_rgb(0x0b, 0x24, 0x16),
-};
-const LIGHT: Pal = Pal {
-    bg: Color32::from_rgb(0xff, 0xff, 0xff),
-    side: Color32::from_rgb(0xf5, 0xf6, 0xf5),
-    ribbon: Color32::from_rgb(0xeb, 0xed, 0xec),
-    line: Color32::from_rgb(0xdc, 0xdf, 0xdd),
-    text: Color32::from_rgb(0x1f, 0x24, 0x21),
-    muted: Color32::from_rgb(0x6b, 0x71, 0x6d),
-    hover: Color32::from_rgb(0xe9, 0xec, 0xea),
-    sel: Color32::from_rgb(0xdd, 0xe3, 0xdf),
-    accent: Color32::from_rgb(0x17, 0x84, 0x5c),
-    link: Color32::from_rgb(0x13, 0x7a, 0x53),
-    red: Color32::from_rgb(0xc9, 0x3a, 0x31),
-    amber: Color32::from_rgb(0xb8, 0x6e, 0x00),
-    code_bg: Color32::from_rgb(0xf1, 0xf3, 0xf2),
-    code: Color32::from_rgb(0xa8, 0x4a, 0x1e),
-    on_accent: Color32::WHITE,
-};
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
+/// The palette in use. Replaced (and the old one leaked, a few hundred bytes) only when the
+/// theme or accent changes.
+static PAL: std::sync::atomic::AtomicPtr<Pal> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 fn pal() -> &'static Pal {
-    if IS_LIGHT.load(Ordering::Relaxed) {
-        &LIGHT
+    let p = PAL.load(Ordering::Acquire);
+    if p.is_null() {
+        set_pal(m3::palette(m3::Accent::default(), false))
     } else {
-        &DARK
+        // SAFETY: PAL only ever holds pointers from Box::leak, which are never freed.
+        unsafe { &*p }
     }
+}
+fn set_pal(p: Pal) -> &'static Pal {
+    let p: &'static mut Pal = Box::leak(Box::new(p));
+    PAL.store(p, Ordering::Release);
+    p
 }
 fn fonts(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
@@ -214,35 +204,41 @@ fn fonts(ctx: &egui::Context) {
         s.spacing.scroll = egui::style::ScrollStyle::solid();
     });
 }
-fn apply_theme(ctx: &egui::Context, light: bool) {
+fn apply_theme(ctx: &egui::Context, light: bool, accent: m3::Accent) {
     IS_LIGHT.store(light, Ordering::Relaxed);
-    let p = pal();
+    let p = set_pal(m3::palette(accent, light));
     let mut v = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
     v.panel_fill = p.bg;
-    v.window_fill = p.side;
+    // Windows, menus and popups float on a raised surface (M3 surface container high).
+    v.window_fill = p.raised;
     v.extreme_bg_color = p.bg;
     v.faint_bg_color = p.side;
-    v.selection.bg_fill = Color32::from_rgba_unmultiplied(0x27, 0xa7, 0x7a, 0x55);
-    // Colour of selected text (tabs, toggles, tree rows): readable on the green fill.
-    v.selection.stroke = egui::Stroke::new(1.0_f32, if light { p.text } else { Color32::WHITE });
+    // Selected text: the primary colour, light enough that the text stays readable.
+    v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+    // Selected rows, tabs and toggles: the secondary container with its own text colour.
+    v.selection.stroke = egui::Stroke::new(1.0_f32, p.on_sel);
     v.text_cursor.stroke = egui::Stroke::new(2.0_f32, p.accent);
     v.hyperlink_color = p.link;
     v.window_stroke = egui::Stroke::new(1.0_f32, p.line);
-    v.window_corner_radius = egui::CornerRadius::same(8);
-    v.menu_corner_radius = egui::CornerRadius::same(6);
+    // M3 shapes, scaled to a desktop's denser layout: large for windows, medium for menus.
+    v.window_corner_radius = egui::CornerRadius::same(16);
+    v.menu_corner_radius = egui::CornerRadius::same(10);
     let shade = |a: u8| Color32::from_black_alpha(if light { a / 3 } else { a });
     v.window_shadow = egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: shade(120) };
     v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 12, spread: 0, color: shade(90) };
-    let r = egui::CornerRadius::same(4);
+    // Buttons are pills; text fields and other boxes get M3's small rounding.
+    let r = egui::CornerRadius::same(8);
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
-    w.inactive.weak_bg_fill = p.bg;
+    // Plain buttons are M3 tonal buttons: a quiet container that darkens or lightens under
+    // the pointer, without an outline.
+    w.inactive.weak_bg_fill = p.raised;
     w.inactive.bg_fill = p.bg;
     w.inactive.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
-    w.hovered.weak_bg_fill = p.hover;
-    w.hovered.bg_fill = p.hover;
-    w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.line);
-    w.active.weak_bg_fill = p.sel;
+    w.hovered.weak_bg_fill = m3::over(p.raised, p.text, 0.08);
+    w.hovered.bg_fill = m3::over(p.bg, p.text, 0.08);
+    w.hovered.bg_stroke = egui::Stroke::new(1.0_f32, p.outline);
+    w.active.weak_bg_fill = m3::over(p.raised, p.text, 0.12);
     w.active.bg_fill = p.sel;
     // egui draws keyboard focus with the "active" look, so this is also the focus ring.
     w.active.bg_stroke = egui::Stroke::new(1.5_f32, p.accent);
@@ -252,6 +248,8 @@ fn apply_theme(ctx: &egui::Context, light: bool) {
         x.corner_radius = r;
         x.fg_stroke.color = p.text;
     }
+    w.open.weak_bg_fill = p.sel;
+    w.open.fg_stroke.color = p.on_sel;
     // Use these colours whichever theme egui thinks is current, and tell it which one that
     // is, so it doesn't switch to its own style (and the title bar matches).
     ctx.set_visuals_of(egui::Theme::Dark, v.clone());
@@ -302,15 +300,55 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
 fn ib(ui: &mut egui::Ui, name: &str, tip: &str, on: bool) -> egui::Response {
     let p = pal();
     let (rect, r) = ui.allocate_exact_size(Vec2::new(30., 28.), egui::Sense::click());
+    // M3 icon button: a pill state layer on hover, the secondary container when selected.
     if on || r.hovered() {
-        ui.painter().rect_filled(rect, 5., if on { p.sel } else { p.hover });
+        let fill = if on { p.sel } else { m3::over(ui.visuals().panel_fill, p.text, 0.08) };
+        ui.painter().rect_filled(rect, 14., if on && r.hovered() { m3::over(p.sel, p.on_sel, 0.08) } else { fill });
     }
-    let c = if on || r.hovered() { p.text } else { p.muted };
+    let c = if on { p.on_sel } else if r.hovered() { p.text } else { p.muted };
     egui::Image::new(svg(name))
         .tint(c)
         .fit_to_exact_size(Vec2::splat(18.))
         .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(18.)));
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+/// Emerald's logo as a texture, decoded once (egui's image loaders here only do SVG).
+fn logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("emerald-logo");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let img = image::load_from_memory(include_bytes!("../../assets/emerald-128.png")).ok()?.into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let t = ctx.load_texture("emerald-logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    Some(t)
+}
+/// A list row in the M3 navigation style: the full width of the list, a pill-shaped state
+/// layer on hover and the secondary container when it is the open note.
+fn nav_row(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
+    let p = pal();
+    let w = ui.available_width();
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 24.), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            Some(if r.hovered() { m3::over(p.sel, p.on_sel, 0.08) } else { p.sel })
+        } else if r.hovered() {
+            Some(m3::over(ui.visuals().panel_fill, p.text, 0.08))
+        } else {
+            None
+        };
+        if let Some(f) = fill {
+            ui.painter().rect_filled(rect, 12., f);
+        }
+        let color = if selected { p.on_sel } else { p.text };
+        let galley = egui::WidgetText::from(egui::RichText::new(text).color(color)).into_galley(ui, Some(egui::TextWrapMode::Truncate), w - 16., egui::TextStyle::Button);
+        ui.painter().galley(Pos2::new(rect.left() + 8., rect.center().y - galley.size().y / 2.), galley, color);
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect, 12., egui::Stroke::new(1.5_f32, p.accent), egui::StrokeKind::Inside);
+    }
+    r
 }
 /// A small icon button with its name written beside it.
 fn labeled(ui: &mut egui::Ui, icon: &str, text: &str, tip: &str, on: bool) -> egui::Response {
@@ -319,9 +357,10 @@ fn labeled(ui: &mut egui::Ui, icon: &str, text: &str, tip: &str, on: bool) -> eg
     let tw = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.text).size().x;
     let (rect, r) = ui.allocate_exact_size(Vec2::new(tw + 30., 28.), egui::Sense::click());
     if on || r.hovered() {
-        ui.painter().rect_filled(rect, 5., if on { p.sel } else { p.hover });
+        let fill = if on { p.sel } else { m3::over(ui.visuals().panel_fill, p.text, 0.08) };
+        ui.painter().rect_filled(rect, 14., fill);
     }
-    let c = if on || r.hovered() { p.text } else { p.muted };
+    let c = if on { p.on_sel } else if r.hovered() { p.text } else { p.muted };
     egui::Image::new(svg(icon)).tint(c).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 13., rect.center().y), Vec2::splat(15.)));
     ui.painter().text(Pos2::new(rect.left() + 25., rect.center().y), egui::Align2::LEFT_CENTER, text, font, c);
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -356,7 +395,8 @@ fn tags(text: &str) -> Vec<String> {
 }
 fn primary(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let p = pal();
-    ui.add(egui::Button::new(egui::RichText::new(text).color(p.on_accent).strong()).fill(p.accent))
+    // M3 filled button: a primary pill.
+    ui.add(egui::Button::new(egui::RichText::new(text).color(p.on_accent).strong()).fill(p.accent).stroke(egui::Stroke::NONE).corner_radius(14).min_size(Vec2::new(0., 26.)))
 }
 /// A dialog that dims the window behind it. Esc, its × button and, when `outside` is set,
 /// a click beside it close it: the second value says it should close. Wider dialogs shrink
@@ -366,7 +406,8 @@ fn dialog<R>(ctx: &egui::Context, id: &str, title: &str, width: f32, outside: bo
     let screen = ctx.screen_rect();
     let w = width.min(screen.width() - 48.).max(240.);
     let area = egui::Modal::default_area(egui::Id::new(id)).anchor(egui::Align2::CENTER_TOP, [0., (screen.height() * 0.09).clamp(24., 90.)]);
-    let frame = egui::Frame::window(&ctx.style()).fill(p.bg).inner_margin(egui::Margin::symmetric(18, 14)).corner_radius(10);
+    // M3 dialog: a raised surface with large rounding.
+    let frame = egui::Frame::window(&ctx.style()).fill(p.raised).inner_margin(egui::Margin::symmetric(22, 18)).corner_radius(20);
     let mut x = false;
     let m = egui::Modal::new(egui::Id::new(id)).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(if IS_LIGHT.load(Ordering::Relaxed) { 70 } else { 120 })).show(ctx, |ui| {
         ui.set_width(w);
@@ -495,16 +536,20 @@ fn shortcut(ui: &mut egui::Ui, keys: &str) {
 /// An on/off switch.
 fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let p = pal();
-    let (rect, mut r) = ui.allocate_exact_size(Vec2::new(32., 18.), egui::Sense::click());
+    // M3 switch: an outlined track with a small grey handle when off; a primary track
+    // with a larger handle when on.
+    let (rect, mut r) = ui.allocate_exact_size(Vec2::new(36., 20.), egui::Sense::click());
     if r.clicked() {
         *on = !*on;
         r.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(r.id, *on);
-    let bg = if *on { p.accent } else if r.hovered() { p.line } else { p.sel };
-    ui.painter().rect_filled(rect, 9., bg);
-    let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, t);
-    ui.painter().circle_filled(Pos2::new(x, rect.center().y), 6.5, Color32::WHITE);
+    let track = if *on { p.accent } else { p.raised };
+    ui.painter().rect(rect, 10., track, egui::Stroke::new(if *on { 0.0_f32 } else { 1.5 }, p.outline), egui::StrokeKind::Inside);
+    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
+    let knob = if *on { p.on_accent } else { p.outline };
+    let size = egui::lerp(5.0..=7.0, t) + if r.hovered() { 0.5 } else { 0.0 };
+    ui.painter().circle_filled(Pos2::new(x, rect.center().y), size, knob);
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// A settings row: title and description on the left, the control on the right.
@@ -529,14 +574,14 @@ fn setting(ui: &mut egui::Ui, title: &str, desc: &str, control: impl FnOnce(&mut
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let p = pal();
     let mut changed = false;
-    egui::Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0_f32, p.line)).corner_radius(5).inner_margin(2).show(ui, |ui| {
+    egui::Frame::new().fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0_f32, p.outline)).corner_radius(14).inner_margin(2).show(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 2.;
         // Read left to right even inside a right-to-left row.
         let rtl = ui.layout().prefer_right_to_left();
         let ordered: Vec<&(T, &str)> = if rtl { options.iter().rev().collect() } else { options.iter().collect() };
         for (v, label) in ordered {
             let on = *value == *v;
-            let b = egui::Button::new(egui::RichText::new(*label).color(if on { p.text } else { p.muted })).fill(if on { p.sel } else { Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(4);
+            let b = egui::Button::new(egui::RichText::new(*label).color(if on { p.on_sel } else { p.text })).fill(if on { p.sel } else { Color32::TRANSPARENT }).stroke(egui::Stroke::NONE).corner_radius(12);
             if ui.add(b).clicked() && !on {
                 *value = *v;
                 changed = true;
@@ -553,7 +598,7 @@ fn segmented_fill<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options
     if options.is_empty() {
         return false;
     }
-    egui::Frame::new().fill(p.bg).stroke(egui::Stroke::new(1.0_f32, p.line)).corner_radius(5).inner_margin(2).show(ui, |ui| {
+    egui::Frame::new().fill(Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0_f32, p.outline)).corner_radius(14).inner_margin(2).show(ui, |ui| {
         let gap = 2.;
         ui.spacing_mut().item_spacing.x = gap;
         let n = options.len() as f32;
@@ -561,11 +606,11 @@ fn segmented_fill<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options
         ui.horizontal(|ui| {
             for (v, label) in options {
                 let on = *value == *v;
-                let b = egui::Button::new(egui::RichText::new(*label).color(if on { p.text } else { p.muted }))
+                let b = egui::Button::new(egui::RichText::new(*label).color(if on { p.on_sel } else { p.text }))
                     .truncate()
                     .fill(if on { p.sel } else { Color32::TRANSPARENT })
                     .stroke(egui::Stroke::NONE)
-                    .corner_radius(4);
+                    .corner_radius(12);
                 let r = ui.add_sized([w, 22.], b).on_hover_text(*label);
                 if r.clicked() && !on {
                     *value = *v;
@@ -1458,6 +1503,9 @@ enum ThemePref {
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Prefs {
     theme: ThemePref,
+    /// The colour every other colour is made from (Material 3).
+    #[serde(default)]
+    accent: m3::Accent,
     recent: Vec<PathBuf>,
     /// The user turned off the automatic update check.
     #[serde(default)]
@@ -1871,7 +1919,7 @@ impl Tree {
             });
         }
         for ((full, name), _) in files {
-            let r = ui.selectable_label(full == cur, name);
+            let r = nav_row(ui, full == cur, name);
             if r.clicked() {
                 *act = Some(Act::Open(full.clone()))
             }
@@ -2073,7 +2121,7 @@ struct Notebook {
     snapped: BTreeMap<String, Instant>,
     // misc
     prefs: Prefs,
-    light: Option<bool>,
+    light: Option<(bool, m3::Accent)>,
     saved_session: Session,
     cache: CommonMarkCache,
 }
@@ -3457,9 +3505,9 @@ impl Notebook {
             ThemePref::Dark => false,
             ThemePref::System => ctx.system_theme() == Some(egui::Theme::Light),
         };
-        if self.light != Some(light) {
-            apply_theme(ctx, light);
-            self.light = Some(light);
+        if self.light != Some((light, self.prefs.accent)) {
+            apply_theme(ctx, light, self.prefs.accent);
+            self.light = Some((light, self.prefs.accent));
         }
         let p = pal();
         if let Err(e) = self.poll(ctx) {
@@ -3818,7 +3866,7 @@ impl Notebook {
                             }
                             let mut drop: Option<String> = None;
                             for b in marks {
-                                let r = ui.selectable_label(b == self.doc.name, leaf(&b)).on_hover_text(stem(&b));
+                                let r = nav_row(ui, b == self.doc.name, leaf(&b)).on_hover_text(stem(&b));
                                 if r.clicked() {
                                     act = Some(Act::Open(b.clone()));
                                 }
@@ -4284,14 +4332,30 @@ impl Notebook {
                 }
                 ui.separator();
                 if self.doc.name.is_empty() {
-                    ui.add_space(ui.available_height() * 0.28);
-                    ui.vertical_centered(|ui| {
-                        ui.label(muted(if self.notes.is_empty() { "Welcome to Emerald. Start with a note." } else { "No note open." }));
-                        ui.add_space(8.);
+                    // The start page: the vault, shortcuts as M3 tonal buttons, and the notes
+                    // edited last, like the home screen of the Android app.
+                    let mut recent: Vec<(String, SystemTime)> = self.notes.keys().filter_map(|n| Some((n.clone(), self.times.get(n)?.0))).collect();
+                    recent.sort_by(|a, b| b.1.cmp(&a.1));
+                    recent.truncate(6);
+                    let tall = 150. + 40. * 5. + if recent.is_empty() { 0. } else { 40. + 26. * recent.len() as f32 };
+                    ui.add_space(((ui.available_height() - tall) * 0.4).max(16.));
+                    centered(ui, 380., |ui| {
+                        ui.vertical_centered(|ui| {
+                            if let Some(t) = logo(ui.ctx()) {
+                                ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(56.)).corner_radius(16));
+                            }
+                            ui.add_space(6.);
+                            let name = self.vault.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            ui.label(egui::RichText::new(name).size(22.).family(egui::FontFamily::Name("bold".into())).color(p.text));
+                            ui.label(muted(if self.notes.is_empty() { "Welcome to Emerald. Start with a note.".to_owned() } else { plural(self.notes.len(), "note") }));
+                        });
+                        ui.add_space(16.);
                         let b = |ui: &mut egui::Ui, i: &str, t: &str, k: &str| {
-                            let img = egui::Image::new(svg(i)).tint(pal().text).fit_to_exact_size(Vec2::splat(16.));
-                            ui.add_sized([260., 34.], egui::Button::image_and_text(img, t).shortcut_text(k).corner_radius(17.)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                            let img = egui::Image::new(svg(i)).tint(pal().on_sel).fit_to_exact_size(Vec2::splat(16.));
+                            let btn = egui::Button::image_and_text(img, egui::RichText::new(t).color(pal().on_sel)).shortcut_text(muted(k)).fill(pal().sel).stroke(egui::Stroke::NONE).corner_radius(18.);
+                            ui.add_sized([ui.available_width(), 36.], btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                         };
+                        ui.spacing_mut().item_spacing.y = 6.;
                         if b(ui, "new", "New note", "Ctrl+N") {
                             want_new = Some(String::new());
                         }
@@ -4307,6 +4371,28 @@ impl Notebook {
                         }
                         if self.on(Plugin::Graph) && b(ui, "graph", "Graph view", "Ctrl+G") {
                             self.view = View::Graph
+                        }
+                        if !recent.is_empty() {
+                            ui.add_space(18.);
+                            ui.label(egui::RichText::new("Recently edited").color(p.accent).strong());
+                            ui.add_space(2.);
+                            ui.spacing_mut().item_spacing.y = 2.;
+                            for (n, t) in recent {
+                                let when = t.elapsed().map(|d| match d.as_secs() {
+                                    0..=59 => "just now".to_owned(),
+                                    s @ 60..=3599 => format!("{} min ago", s / 60),
+                                    s @ 3600..=86_399 => format!("{} h ago", s / 3600),
+                                    s => plural((s / 86_400) as usize, "day") + " ago",
+                                });
+                                let folder = folder_of(&n).trim_end_matches('/');
+                                let r = nav_row(ui, false, leaf(&n)).on_hover_text(stem(&n));
+                                // Folder and age on the right of the row, in small muted text.
+                                let side = [folder, when.as_deref().unwrap_or("")].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
+                                ui.painter().text(Pos2::new(r.rect.right() - 10., r.rect.center().y), egui::Align2::RIGHT_CENTER, side, egui::FontId::proportional(11.), p.muted);
+                                if r.clicked() {
+                                    act = Some(Act::Open(n.clone()));
+                                }
+                            }
                         }
                     });
                     return;
@@ -5370,7 +5456,7 @@ impl Notebook {
         // Esc closes Settings unless a field is being typed in or a dialog sits on top of it.
         let on_top = self.compare.is_none() && !self.show_log;
         let mut open = !(on_top && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || ctx.memory(|m| m.focused().is_some());
-        let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.bg).corner_radius(10);
+        let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.bg).corner_radius(16);
         const NAV: f32 = 176.;
         let screen = ctx.screen_rect();
         let (w, h) = (780_f32.min(screen.width() - 32.), 540_f32.min(screen.height() - 72.));
@@ -5383,7 +5469,7 @@ impl Notebook {
                 let full = Rect::from_min_size(ui.max_rect().min, Vec2::new(w, h));
                 ui.allocate_rect(full, egui::Sense::hover());
                 let nav_rect = Rect::from_min_size(full.min, Vec2::new(NAV, h));
-                ui.painter().rect_filled(nav_rect, egui::CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }, p.side);
+                ui.painter().rect_filled(nav_rect, egui::CornerRadius { nw: 15, sw: 15, ne: 0, se: 0 }, p.side);
                 ui.painter().vline(nav_rect.right(), nav_rect.y_range(), egui::Stroke::new(1.0_f32, p.line));
                 // Navigation.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(nav_rect.shrink2(Vec2::new(8., 12.))), |ui| {
@@ -5450,6 +5536,15 @@ impl Notebook {
                                 setting(ui, "Theme", "Follow the system, or always use dark or light.", |ui| {
                                     if segmented(ui, &mut self.prefs.theme, &[(ThemePref::System, "System"), (ThemePref::Dark, "Dark"), (ThemePref::Light, "Light")]) {
                                         self.save_prefs();
+                                    }
+                                });
+                                setting(ui, "Colour", "Every colour in Emerald is made from this one, the Material 3 way.", |ui| {
+                                    // Right to left: the last choice comes first.
+                                    for a in m3::Accent::ALL.iter().rev() {
+                                        if m3::swatch(ui, *a, self.prefs.accent == *a).clicked() && self.prefs.accent != *a {
+                                            self.prefs.accent = *a;
+                                            self.save_prefs();
+                                        }
                                     }
                                 });
                                 setting(ui, "Text size", "Zoom the whole window. Ctrl+= / Ctrl+− / Ctrl+0.", |ui| {
