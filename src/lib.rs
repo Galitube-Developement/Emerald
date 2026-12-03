@@ -455,5 +455,7 @@ pub fn api() -> Router<Vault> {
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 pub mod markdown;
+pub mod pairlink;
+pub use pairlink::{pair_link, parse_pair_link, PairLink};
 pub mod sync;
 pub mod update;

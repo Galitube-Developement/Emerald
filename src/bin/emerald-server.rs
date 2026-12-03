@@ -12,6 +12,11 @@ struct Args {
     /// Emerald's Settings › Sync on the new device instead of the token.
     #[arg(long)]
     pair: bool,
+    /// The address other devices use to reach this server, such as
+    /// `https://notes.example.org`. With --pair, also prints a QR code that Emerald on a
+    /// phone scans to connect.
+    #[arg(long)]
+    public_url: Option<String>,
 }
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -23,7 +28,18 @@ async fn main() -> anyhow::Result<()> {
     );
     let vault = Vault::new(a.folder, token)?;
     if a.pair {
-        println!("Pairing code: {} (works once, for 10 minutes)", vault.pairing.issue());
+        let code = vault.pairing.issue();
+        println!("Pairing code: {code} (works once, for 10 minutes)");
+        match &a.public_url {
+            Some(url) => {
+                let link = emerald::pair_link(&emerald::sync::normalize_server(url), &code, None);
+                println!("Or scan this with Emerald on your phone:
+
+{}
+{link}", emerald::pairlink::qr_terminal(&link));
+            }
+            None => println!("Add --public-url <address> to also print a QR code for phones."),
+        }
     }
     let app = emerald::api().with_state(vault);
     axum::serve(tokio::net::TcpListener::bind(a.listen).await?, app).await?;
