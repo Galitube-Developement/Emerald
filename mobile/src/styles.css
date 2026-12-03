@@ -809,7 +809,8 @@ input[type="range"] {
   gap: 10px;
   min-height: 48px;
   padding-right: 16px;
-  background: var(--md-surface-container-low);
+  /* The screen's own colour: rows read as one list, and still cover the red swipe layer. */
+  background: var(--md-surface);
   border-radius: var(--shape-full);
   color: var(--md-on-surface-variant);
   transition: transform 0.25s var(--ease);
@@ -1956,4 +1957,20 @@ mark {
   width: 100%;
   border-top: 1px solid var(--md-outline-variant);
   vertical-align: middle;
+}
+
+/* Top-level screens: the title starts 16px in, matching the icons' inset on the right. */
+.home-level > .topbar .title-area {
+  padding-left: 12px;
+}
+.home-level > .topbar .vault-name {
+  margin-left: -8px;
+}
+/* While the keyboard is up the navigation bar and FAB step aside, as in Android apps. */
+.keyboard-open .navbar,
+.keyboard-open .home-level .fab {
+  display: none;
+}
+.keyboard-open.has-nav .toasts {
+  bottom: 16px;
 }
