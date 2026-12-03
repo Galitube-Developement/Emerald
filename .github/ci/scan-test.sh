@@ -24,8 +24,8 @@ adb shell input keyevent 4; sleep 3; shot 06-after-back
 # The layout fixes, in dark mode.
 adb shell cmd uimode night yes
 adb shell am force-stop dev.emerald.mobile; adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 15
-tap "Start writing" e; sleep 6; shot 07-note
-adb shell input keyevent 4; sleep 3; shot 08-home
+tap "Start writing" e; sleep 6; shot 07-home
+adb shell input keyevent 4; sleep 2; adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 8; shot 08-home-again
 tap "Notes" f; sleep 3; shot 09-notes
 tap "More" g; sleep 3; shot 10-more
 tap "Search" h; sleep 4; shot 11-search-keyboard
