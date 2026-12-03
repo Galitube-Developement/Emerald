@@ -179,3 +179,13 @@ export function fuzzy(hay: string, q: string): number | null {
 export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
+
+/** The pairing QR code the desktop client shows: `emerald://pair?server=…&code=…`. */
+export function parsePair(text: string): { server: string; code: string } | null {
+  const m = /^emerald:\/\/pair\?(.*)$/i.exec(text.trim());
+  if (!m) return null;
+  const q = new URLSearchParams(m[1]);
+  const server = q.get("server")?.trim();
+  const code = q.get("code")?.trim();
+  return server && code ? { server, code } : null;
+}

@@ -1257,6 +1257,13 @@ fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_link_is_what_the_phone_parses() {
+        // The Android app reads it with URLSearchParams (mobile/src/api.ts parsePair).
+        assert_eq!(pair_link("http://192.168.1.20:7878", "K7QM-9XAT"), "emerald://pair?server=http%3A%2F%2F192.168.1.20%3A7878&code=K7QM-9XAT");
+        assert_eq!(pair_link("https://notes.example.org/emerald", "AB&C"), "emerald://pair?server=https%3A%2F%2Fnotes.example.org%2Femerald&code=AB%26C");
+    }
     #[test]
     fn front_matter_is_left_out_of_the_preview() {
         assert_eq!(strip_front_matter("---\ntitle: A\ntype: b\n---\n# A\n"), "# A\n");
@@ -1492,6 +1499,35 @@ mod tests {
 }
 
 // ---------------------------------------------------------------- persisted settings
+
+/// What the pairing QR code holds: `emerald://pair?server=…&code=…`, read by the Android app.
+fn pair_link(server: &str, code: &str) -> String {
+    let enc = |t: &str| {
+        t.bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect::<String>()
+    };
+    format!("emerald://pair?server={}&code={}", enc(server), enc(code))
+}
+
+/// Draw `text` as a QR code, black on white with a quiet zone, about `size` points wide.
+fn qr_code(ui: &mut egui::Ui, text: &str, size: f32) {
+    let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return };
+    let w = code.width();
+    let n = w + 4;
+    // Whole pixels per module, so the code stays crisp and scannable.
+    let ppp = ui.ctx().pixels_per_point();
+    let m = ((size * ppp / n as f32).floor().max(1.)) / ppp;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(m * n as f32, m * n as f32), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 6, egui::Color32::WHITE);
+    for (i, c) in code.to_colors().iter().enumerate() {
+        if *c == qrcode::Color::Dark {
+            let min = rect.min + egui::vec2((i % w + 2) as f32 * m, (i / w + 2) as f32 * m);
+            painter.rect_filled(egui::Rect::from_min_size(min, egui::vec2(m, m)), 0, egui::Color32::BLACK);
+        }
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone, Copy, PartialEq)]
 enum ThemePref {
@@ -5813,21 +5849,28 @@ impl Notebook {
         };
         ui.add_space(8.);
         egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.accent)).corner_radius(8).inner_margin(12).show(ui, |ui| {
-            ui.label(egui::RichText::new("On the new device, open Settings › Sync › Pair with a code and enter:").color(p.text));
-            ui.add_space(4.);
-            egui::Grid::new("pairing").num_columns(2).spacing([12., 6.]).show(ui, |ui| {
-                ui.label(muted("Address"));
-                ui.label(egui::RichText::new(&address).monospace().size(15.).color(p.text));
-                ui.end_row();
-                ui.label(muted("Code"));
-                ui.label(egui::RichText::new(&code).monospace().size(22.).strong().color(p.accent));
-                ui.end_row();
-            });
-            ui.horizontal(|ui| {
-                if ui.small_button("Copy both").clicked() {
-                    ui.ctx().copy_text(format!("{address}  {code}"));
-                }
-                ui.label(egui::RichText::new(format!("Works once, for {} more min.", left.as_secs() / 60 + 1)).small().color(p.muted));
+            ui.horizontal_top(|ui| {
+                // The phone scans this (Settings › Sync › Scan the code from your computer).
+                qr_code(ui, &pair_link(&address, &code), 156.);
+                ui.add_space(8.);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("On your phone, open Settings › Sync and scan this code. Or enter:").color(p.text));
+                    ui.add_space(4.);
+                    egui::Grid::new("pairing").num_columns(2).spacing([12., 6.]).show(ui, |ui| {
+                        ui.label(muted("Address"));
+                        ui.label(egui::RichText::new(&address).monospace().size(15.).color(p.text));
+                        ui.end_row();
+                        ui.label(muted("Code"));
+                        ui.label(egui::RichText::new(&code).monospace().size(22.).strong().color(p.accent));
+                        ui.end_row();
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Copy both").clicked() {
+                            ui.ctx().copy_text(format!("{address}  {code}"));
+                        }
+                        ui.label(egui::RichText::new(format!("Works once, for {} more min.", left.as_secs() / 60 + 1)).small().color(p.muted));
+                    });
+                });
             });
         });
         ui.ctx().request_repaint_after(Duration::from_secs(20));

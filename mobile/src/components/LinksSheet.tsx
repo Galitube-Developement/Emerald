@@ -1,6 +1,6 @@
 // The note's links, the notes linking here (with the sentence around each link) and its
 // outline, in a bottom sheet. Plus Peek: a quick look at a linked note.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, folderOf, leaf, type Backlink, type Heading } from "../api";
 import { Icon } from "../icons";
 import { render } from "../markdown";
@@ -20,6 +20,13 @@ export function LinksSheet() {
     void api.backlinks(path).then(setBack);
     void api.outline(path).then(setOutline);
   }, [path]);
+  // Start on the first tab with something in it.
+  const picked = useRef(false);
+  useEffect(() => {
+    if (picked.current || back === null || outline === null) return;
+    picked.current = true;
+    if (back.length === 0) setTab(meta?.links.length ? "links" : outline.length ? "outline" : "backlinks");
+  }, [back, outline]);
   const close = () => s.setOverlay(null);
   return (
     <Sheet title={leaf(path)} onClose={close}>

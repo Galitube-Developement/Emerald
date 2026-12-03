@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type AppView } from "./api";
 import { Compare } from "./components/Compare";
-import { Drawer } from "./components/Drawer";
+import { BrowsePage, HomeLevel, useEdgeSwipe } from "./components/Browse";
 import { Graph } from "./components/Graph";
 import { LinksSheet, Peek } from "./components/LinksSheet";
 import { NoteView } from "./components/NoteView";
@@ -68,6 +68,9 @@ function useUpdateNotice() {
   const ui = useUI();
   useEffect(() => {
     const KEY = "emerald.updateChecked";
+    // Not on the first day: someone who just installed doesn't need an update notice.
+    const first = Number(localStorage.getItem("emerald.firstRun") ?? 0) || (localStorage.setItem("emerald.firstRun", String(Date.now())), Date.now());
+    if (Date.now() - first < 86_400_000) return;
     if (Date.now() - Number(localStorage.getItem(KEY) ?? 0) < 86_400_000) return;
     const t = setTimeout(() => {
       api
@@ -86,6 +89,13 @@ function Shell({ onVaultsChanged }: { onVaultsChanged: () => void }) {
   const s = useStore();
   useTheme(s.settings.theme, s.settings.accent, s.settings.textSize);
   useUpdateNotice();
+  useEdgeSwipe();
+  // Tapping a #tag in a note (and the old search event) opens Search.
+  useEffect(() => {
+    const h = (e: Event) => s.browse("search", (e as CustomEvent<string>).detail ?? "");
+    window.addEventListener("emerald:search", h);
+    return () => window.removeEventListener("emerald:search", h);
+  });
   // Switching or removing a vault re-runs the boot step so the whole state starts fresh.
   useEffect(() => {
     if (s.view.current !== s.vault || s.view.vaults.length === 0) onVaultsChanged();
@@ -93,8 +103,8 @@ function Shell({ onVaultsChanged }: { onVaultsChanged: () => void }) {
   const o = s.overlay;
   return (
     <div className="shell">
-      <NoteView />
-      <Drawer />
+      {s.open ? <NoteView /> : <HomeLevel />}
+      {o?.kind === "browse" && <BrowsePage tab={o.tab} />}
       {o?.kind === "palette" && <Palette />}
       {o?.kind === "graph" && <Graph />}
       {o?.kind === "settings" && <Settings section={o.section} />}

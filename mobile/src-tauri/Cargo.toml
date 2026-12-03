@@ -30,6 +30,8 @@ walkdir = "2"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-haptics = "2"
+# Scan the pairing QR code that the desktop client shows under "Add another device".
+tauri-plugin-barcode-scanner = "2"
 
 [dev-dependencies]
 tempfile = "3"

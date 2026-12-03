@@ -128,6 +128,11 @@ export function installMock() {
       case "sync_disconnect":
         synced = false;
         return null;
+      case "plugin:barcode-scanner|check_permissions":
+      case "plugin:barcode-scanner|request_permissions":
+        return { camera: "granted" };
+      case "plugin:barcode-scanner|scan":
+        return new Promise((r) => setTimeout(() => r({ content: "emerald://pair?server=https%3A%2F%2Fnotes.example.org&code=K7QM-9XAT", format: "QR_CODE" }), 500));
       case "plugin:event|listen":
         return 1;
       default:

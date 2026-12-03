@@ -276,8 +276,8 @@ button.wide {
     opacity: 0;
   }
 }
-.note:has(.keyboard-bar) .fab {
-  display: none;
+.home-level .fab {
+  bottom: calc(env(safe-area-inset-bottom) + 96px);
 }
 
 /* ------------------------------------------------------------- text fields (outlined) */
@@ -595,16 +595,36 @@ input[type="range"] {
 .preview li::marker {
   color: var(--md-primary);
 }
-.preview li:has(> input[type="checkbox"]) {
+/* Task items: box and text on one line. */
+.preview li:has(> input[type="checkbox"]),
+.preview li:has(> p > input[type="checkbox"]) {
   list-style: none;
   margin-left: -1.4em;
 }
+.preview li:has(> input[type="checkbox"]) {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.preview li > p:has(> input[type="checkbox"]) {
+  margin: 0;
+}
+/* Not the outlined text field look that every other input gets. */
 .preview input[type="checkbox"] {
   width: 18px;
   height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  flex: none;
   accent-color: var(--md-primary);
   vertical-align: -3px;
   margin: 0 10px 0 0;
+  transform: translateY(3px);
+}
+.preview li:has(> input[type="checkbox"]) > input {
+  margin: 0;
 }
 .preview table {
   border-collapse: collapse;
@@ -656,45 +676,6 @@ input[type="range"] {
 }
 .chip.missing .icon {
   color: var(--md-on-surface-variant);
-}
-
-/* ------------------------------------------------------------- navigation drawer */
-.drawer {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: min(88vw, 360px);
-  background: var(--md-surface-container-low);
-  border-radius: 0 var(--shape-l) var(--shape-l) 0;
-  z-index: 20;
-  transform: translateX(-102%);
-  transition: transform 0.3s var(--ease);
-  display: flex;
-  flex-direction: column;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
-  overflow: hidden;
-}
-.drawer.open {
-  transform: none;
-  box-shadow: var(--elev-1);
-}
-.scrim.drawer-scrim {
-  z-index: 19;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.3s var(--ease);
-}
-.drawer-scrim.show {
-  opacity: 1;
-  pointer-events: auto;
-}
-.drawer-head {
-  padding: 12px 12px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
 }
 .vault-name {
   background: transparent;
@@ -765,13 +746,6 @@ input[type="range"] {
   height: 3px;
   border-radius: 3px 3px 0 0;
   background: var(--md-primary);
-}
-.drawer-body {
-  flex: 1;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  position: relative;
-  padding: 0 0 12px;
 }
 .pull-indicator {
   position: absolute;
@@ -936,25 +910,6 @@ mark {
 }
 .conflict-bar .icon {
   color: var(--amber);
-}
-.drawer-foot {
-  background: var(--md-surface-container);
-  padding-top: 8px;
-}
-.foot-buttons {
-  display: flex;
-  padding: 0 8px;
-}
-.foot-buttons button {
-  flex: 1;
-  flex-direction: column;
-  gap: 4px;
-  background: transparent;
-  color: var(--md-on-surface-variant);
-  font: 500 12px/16px var(--font);
-  letter-spacing: 0.5px;
-  padding: 6px 0 8px;
-  border-radius: var(--shape-l);
 }
 .sync-status {
   display: flex;
@@ -1146,6 +1101,7 @@ mark {
   left: 12px;
   right: 12px;
   bottom: calc(env(safe-area-inset-bottom) + 16px);
+  transition: bottom 0.2s var(--ease);
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -1325,9 +1281,14 @@ mark {
   padding: 0 24px;
 }
 .section .list,
-.section .vault-row {
+.section > .vault-row {
   margin: 0 -24px;
   width: calc(100% + 48px);
+}
+/* Text and fields inside a full-width list keep the page's side margins. */
+.section .list > p,
+.section .list > .form {
+  padding: 0 24px;
 }
 .section h3 {
   margin: 28px 0 12px;
@@ -1682,12 +1643,317 @@ mark {
 .home > .wide {
   margin-top: 16px;
 }
-/* The drawer's bottom bar stays at the bottom: empty tabs (no tags, no search yet) fill
-   the space like the lists do. */
-.drawer > .empty {
+
+/* Snackbars sit above the navigation bar while it shows. */
+.has-nav .toasts {
+  bottom: calc(env(safe-area-inset-bottom) + 96px);
+}
+
+/* ------------------------------------------------------------- navigation bar (M3) */
+.navbar {
+  display: flex;
+  flex: none;
+  background: var(--md-surface-container);
+  padding: 12px 0 calc(env(safe-area-inset-bottom) + 16px);
+  z-index: 4;
+}
+.navbar button {
   flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font: 500 12px/16px var(--font);
+  letter-spacing: 0.5px;
+  padding: 0;
+  min-height: 0;
+  border-radius: 0;
+}
+.navbar button::before {
+  display: none;
+}
+.nav-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 32px;
+  border-radius: var(--shape-full);
+  transition: background-color 0.2s var(--ease);
+}
+.navbar button:active .nav-icon {
+  background: color-mix(in srgb, var(--md-on-surface) 12%, transparent);
+}
+.navbar button.on {
+  color: var(--md-on-surface);
+}
+.navbar button.on .nav-icon {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.home-level .home {
+  padding-bottom: 96px;
+}
+/* A tab's scrolling body, between the top bar and the navigation bar. */
+.screen {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  position: relative;
+  padding: 0 0 96px;
+}
+.page.browse .screen {
+  padding-bottom: 24px;
+}
+.empty {
   justify-content: center;
 }
-.drawer-foot {
-  margin-top: auto;
+.trash-row,
+.more-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  justify-content: flex-start;
+  background: transparent;
+  color: var(--md-on-surface);
+  font: 400 16px/24px var(--font);
+  padding: 12px 24px;
+  min-height: 56px;
+  border-radius: 0;
+  text-align: left;
+}
+.trash-row {
+  margin-top: 8px;
+  border-top: 1px solid var(--md-outline-variant);
+}
+.trash-row .icon,
+.more-row > .icon {
+  color: var(--md-on-surface-variant);
+  flex: none;
+}
+.trash-row .count {
+  margin-left: auto;
+  font-size: 14px;
+  color: var(--md-on-surface-variant);
+}
+.more-row {
+  min-height: 72px;
+}
+.more-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.more-text .small {
+  font-size: 14px;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.screen .sync-status {
+  margin-top: 8px;
+  padding: 12px 24px;
+}
+.topbar.search-bar {
+  padding-left: 12px;
+  padding-right: 12px;
+}
+.topbar.search-bar .search-box {
+  flex: 1;
+}
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 16px 8px;
+}
+.tag-chips .chip {
+  min-height: 36px;
+  font-size: 14px;
+}
+.hint {
+  padding: 8px 24px;
+}
+.vault-name {
+  background: transparent;
+  color: var(--md-on-surface);
+  justify-content: flex-start;
+  font: 400 22px/28px var(--font);
+  padding: 4px 8px;
+  margin-left: -8px;
+  min-height: 40px;
+  gap: 6px;
+}
+
+/* ------------------------------------------------------------- keyboard bar extras */
+.tool-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  background: var(--md-inverse-surface);
+  color: var(--md-inverse-on-surface);
+  font: 500 13px/18px var(--font);
+  padding: 6px 12px;
+  border-radius: var(--shape-xs);
+  white-space: nowrap;
+  pointer-events: none;
+  animation: snack-in 0.15s var(--ease-decel);
+}
+.suggestions .open-link {
+  color: var(--md-primary);
+  font-weight: 500;
+}
+.suggestions .open-link .icon {
+  color: var(--md-primary);
+}
+.suggestions .open-link span {
+  flex: 1;
+  text-align: left;
+}
+
+/* ------------------------------------------------------------- live preview editor */
+.cm-host {
+  min-height: 60vh;
+}
+.cm-host .cm-editor {
+  background: transparent;
+  color: var(--md-on-surface);
+  font-size: var(--text-size);
+  line-height: 1.6;
+  letter-spacing: 0.15px;
+}
+.cm-host .cm-editor.cm-focused {
+  outline: none;
+}
+.cm-host .cm-scroller {
+  font-family: var(--font);
+  line-height: 1.6;
+  overflow: visible;
+}
+.cm-host.mono .cm-scroller {
+  font-family: var(--font-mono);
+  font-size: calc(var(--text-size) - 1px);
+}
+.cm-host .cm-content {
+  padding: 0 0 40vh;
+  caret-color: var(--md-primary);
+  min-height: 60vh;
+}
+.cm-host .cm-line {
+  padding: 0;
+}
+.cm-host .cm-cursor {
+  border-left: 2px solid var(--md-primary);
+}
+.cm-host .cm-selectionBackground,
+.cm-host .cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--md-primary) 30%, transparent) !important;
+}
+.cm-host .cm-placeholder {
+  color: var(--md-on-surface-variant);
+  opacity: 0.8;
+}
+.cm-h {
+  font-weight: 500;
+  line-height: 1.3;
+  padding-top: 0.5em !important;
+  padding-bottom: 0.15em !important;
+}
+.cm-h1 {
+  font-size: 1.6em;
+}
+.cm-h2 {
+  font-size: 1.35em;
+}
+.cm-h3 {
+  font-size: 1.15em;
+}
+.cm-h4,
+.cm-h5,
+.cm-h6 {
+  font-size: 1em;
+  color: var(--md-on-surface-variant);
+}
+.cm-strong {
+  font-weight: 700;
+}
+.cm-em {
+  font-style: italic;
+}
+.cm-strike {
+  text-decoration: line-through;
+  color: var(--md-on-surface-variant);
+}
+.cm-code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--md-surface-container-high);
+  border-radius: var(--shape-xs);
+  padding: 1px 4px;
+}
+.cm-codeblock {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--md-surface-container-high);
+  padding: 0 12px !important;
+}
+.cm-quote {
+  border-left: 3px solid var(--md-primary);
+  padding-left: 14px !important;
+  color: var(--md-on-surface-variant);
+}
+.cm-link,
+.cm-wikilink {
+  color: var(--md-primary);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--md-primary) 45%, transparent);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.cm-wikilink.raw {
+  text-decoration: none;
+  cursor: text;
+}
+.cm-wikilink.missing {
+  color: var(--md-on-surface-variant);
+  text-decoration-style: dashed;
+}
+.cm-tag {
+  color: var(--md-on-secondary-container);
+  background: var(--md-secondary-container);
+  border-radius: var(--shape-full);
+  padding: 1px 8px;
+  font-size: 0.9em;
+  cursor: pointer;
+}
+.cm-bullet {
+  color: var(--md-primary);
+  display: inline-block;
+  width: 1.1em;
+  font-weight: 700;
+}
+/* "- [ ] " becomes a checkbox on the same line as its text. */
+.cm-host input.cm-task-box {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0 10px 0 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  vertical-align: -3px;
+  accent-color: var(--md-primary);
+  cursor: pointer;
+}
+.cm-done {
+  color: var(--md-on-surface-variant);
+}
+.cm-rule {
+  display: inline-block;
+  width: 100%;
+  border-top: 1px solid var(--md-outline-variant);
+  vertical-align: middle;
 }

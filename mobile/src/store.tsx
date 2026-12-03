@@ -17,10 +17,11 @@ export interface Settings {
   readable: boolean;
   monoEditor: boolean;
   sort: SortBy;
-  /** Open notes in Preview instead of the editor. */
-  openInPreview: boolean;
 }
-const DEFAULTS: Settings = { theme: "system", accent: "emerald", textSize: 16, readable: true, monoEditor: false, sort: "name", openInPreview: false };
+const DEFAULTS: Settings = { theme: "system", accent: "emerald", textSize: 16, readable: true, monoEditor: false, sort: "name" };
+
+/** The screens of the bottom navigation bar, shown while no note is open. */
+export type Tab = "home" | "notes" | "search" | "more";
 
 export type Overlay =
   | { kind: "palette" }
@@ -29,7 +30,9 @@ export type Overlay =
   | { kind: "trash" }
   | { kind: "compare"; copy: string }
   | { kind: "links" }
-  | { kind: "peek"; path: string };
+  | { kind: "peek"; path: string }
+  /** Notes or Search over an open note, so Back returns to it. */
+  | { kind: "browse"; tab: "notes" | "search" };
 
 export type SyncState = "off" | "idle" | "syncing" | "error";
 
@@ -48,14 +51,27 @@ interface Store {
   canForward: boolean;
   /** Increases when the open note changed on disk (sync, rename), so the editor reloads it. */
   reload: number;
-  drawer: boolean;
+  tab: Tab;
+  /** The Search screen's query. */
+  query: string;
+  /** Increases when Search should bring up the keyboard. */
+  searchFocus: number;
   overlay: Overlay | null;
+  /** The title of the open note should start in edit mode (new notes, Rename). */
+  titlePending: boolean;
+  /** Where the editor should put the cursor when it opens: "end" for today's note. */
+  focusPending: React.MutableRefObject<"start" | "end" | null>;
   settings: Settings;
   sync: { state: SyncState; message: string; last: Date | null; info: SyncInfo | null };
   /** Ask the open note's editor to write pending changes now. */
   flush: React.MutableRefObject<() => Promise<void>>;
 
-  setDrawer: (v: boolean) => void;
+  setTab: (t: Tab) => void;
+  setQuery: (q: string) => void;
+  /** Show Notes or Search: as a tab from the home level, over the note when one is open. */
+  browse: (tab: "notes" | "search", query?: string) => void;
+  editTitle: () => void;
+  takeTitle: () => void;
   setOverlay: (o: Overlay | null) => void;
   setSettings: (p: Partial<Settings>) => void;
   refresh: () => Promise<void>;
@@ -100,7 +116,11 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
   const [index, setIndex] = useState<NoteMeta[]>([]);
   const [hist, setHist] = useState<{ stack: string[]; at: number }>({ stack: [], at: -1 });
   const [reload, setReload] = useState(0);
-  const [drawer, setDrawer] = useState(false);
+  const [tab, setTab] = useState<Tab>("home");
+  const [query, setQuery] = useState("");
+  const [searchFocus, setSearchFocus] = useState(0);
+  const [titlePending, setTitlePending] = useState(false);
+  const focusPending = useRef<"start" | "end" | null>(null);
   const [overlay, setOverlay] = useState<Overlay | null>(null);
   const [settings, setAll] = useState(loadSettings);
   const [sync, setSync] = useState<Store["sync"]>({ state: "off", message: "", last: null, info: null });
@@ -163,7 +183,6 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
     });
     if (opts?.line !== undefined) setReload((r) => r + 1);
     remember(path);
-    setDrawer(false);
     setOverlay(null);
   };
   const openLink = async (from: string, target: string) => {
@@ -237,8 +256,10 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
       const p = await api.createNote(folder);
       await refresh();
       await openNote(p);
-      // Let the title be typed straight away, as Ctrl+N does on the desktop.
-      window.dispatchEvent(new CustomEvent("emerald:rename-title"));
+      // Let the title be typed straight away, as Ctrl+N does on the desktop. The title
+      // picks this up when it appears; then Enter moves on to the text.
+      setTitlePending(true);
+      focusPending.current = null;
     } catch (e) {
       ui.error(e);
     }
@@ -304,6 +325,7 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
     try {
       const p = await api.daily();
       await refresh();
+      focusPending.current = "end";
       await openNote(p);
     } catch (e) {
       ui.error(e);
@@ -395,7 +417,6 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
       await api.vaultOpen(name);
       await refreshApp();
       setOverlay(null);
-      setDrawer(false);
     } catch (e) {
       ui.error(e);
     }
@@ -418,13 +439,29 @@ export function StoreProvider({ view: initial, children }: { view: AppView; chil
     canBack: !!open && hist.at > 0,
     canForward: hist.at < hist.stack.length - 1,
     reload,
-    drawer,
+    tab,
+    query,
+    searchFocus,
     overlay,
+    titlePending,
+    focusPending,
     settings,
     sync,
     flush,
     pendingLine,
-    setDrawer,
+    setTab,
+    setQuery,
+    browse: (t, q) => {
+      if (q !== undefined) setQuery(q);
+      if (t === "search" && !q) setSearchFocus((n) => n + 1);
+      if (openRef.current) setOverlay({ kind: "browse", tab: t });
+      else {
+        setOverlay(null);
+        setTab(t);
+      }
+    },
+    editTitle: () => setTitlePending(true),
+    takeTitle: () => setTitlePending(false),
     setOverlay,
     setSettings,
     refresh,

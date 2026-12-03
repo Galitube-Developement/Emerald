@@ -142,30 +142,37 @@ export function UIProvider({ children }: { children: ReactNode }) {
     ask: (o) => new Promise((resolve) => setPending({ ...o, resolve })),
     confirm: (title, message, confirm, danger) =>
       new Promise((resolve) => setPending({ title, message, confirm, danger, noInput: true, resolve: (v) => resolve(v !== null) })),
+    // One snackbar at a time; the next waits its turn (at most three wait).
     toast: (text, action, kind) => {
       const id = next.current++;
-      setToasts((t) => [...t.slice(-2), { id, text, action, kind }]);
-      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), action ? 10_000 : 3_500);
+      setToasts((t) => [...t, { id, text, action, kind }].slice(-4));
     },
     error: (e) => {
       const text = typeof e === "string" ? e : e instanceof Error ? e.message : String(e);
       ui.toast(text, undefined, "error");
     },
   };
+  const shown = toasts[0];
+  const dismiss = (id: number) => setToasts((x) => x.filter((y) => y.id !== id));
+  useEffect(() => {
+    if (!shown) return;
+    const t = setTimeout(() => dismiss(shown.id), shown.action ? 8_000 : 3_500);
+    return () => clearTimeout(t);
+  }, [shown?.id]);
   return (
     <Ctx.Provider value={ui}>
       {children}
       {pending && <Dialog p={pending} close={() => setPending(null)} />}
       <div className="toasts">
-        {toasts.map((t) => (
-          <div key={t.id} className={"toast " + (t.kind ?? "")} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
+        {toasts.slice(0, 1).map((t) => (
+          <div key={t.id} className={"toast " + (t.kind ?? "")} onClick={() => dismiss(t.id)}>
             <span>{t.text}</span>
             {t.action && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
                   t.action!.run();
-                  setToasts((x) => x.filter((y) => y.id !== t.id));
+                  dismiss(t.id);
                 }}
               >
                 {t.action.label}
@@ -180,6 +187,8 @@ export function UIProvider({ children }: { children: ReactNode }) {
 
 function Dialog({ p, close }: { p: Pending; close: () => void }) {
   const [v, setV] = useState(p.value ?? "");
+  // Say what's wrong only once something was typed; before that the disabled button is enough.
+  const [typed, setTyped] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const done = (r: string | null) => {
     p.resolve(r);
@@ -206,11 +215,11 @@ function Dialog({ p, close }: { p: Pending; close: () => void }) {
             value={v}
             placeholder={p.placeholder}
             autoCapitalize="sentences"
-            onChange={(e) => setV(e.target.value)}
+            onChange={(e) => (setV(e.target.value), setTyped(true))}
             onKeyDown={(e) => e.key === "Enter" && ok()}
           />
         )}
-        {problem && <p className="error-text">{problem}</p>}
+        {problem && typed && <p className="error-text">{problem}</p>}
         <div className="dialog-buttons">
           <button className="ghost" onClick={() => done(null)}>
             Cancel

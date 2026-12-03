@@ -1,99 +1,136 @@
-// The Markdown editor: a plain text area with a formatting bar above the keyboard,
-// lists that continue on Enter, and note suggestions after typing `[[`.
+// The note editor: CodeMirror with live preview (only the line being edited shows its
+// Markdown), a formatting bar above the keyboard, lists that continue on Enter, note
+// suggestions after `[[`, and an "Open …" chip when the cursor is in a link.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fuzzy, leaf, stem } from "../api";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api, fuzzy, leaf, stem } from "../api";
+import { haptic } from "../haptics";
 import { Icon, type IconName } from "../icons";
+import { livePreview, type LiveHandlers } from "../livepreview";
 import { useStore } from "../store";
 
-/** Replace `start..end` with `text`, keeping the system undo history where possible. */
-function replaceRange(el: HTMLTextAreaElement, start: number, end: number, text: string, select?: [number, number]) {
-  el.focus();
-  el.setSelectionRange(start, end);
-  if (!document.execCommand("insertText", false, text)) {
-    el.setRangeText(text, start, end, "end");
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-  }
-  if (select) el.setSelectionRange(select[0], select[1]);
-}
-
-/** The text after Enter at `at` inside a list item, or null when Enter needs no help. */
-export function continueList(text: string, at: number): { text: string; caret: number } | null {
-  const lineStart = text.lastIndexOf("\n", at - 1) + 1;
-  const line = text.slice(lineStart, at);
-  const m = /^(\s*)([-*+]|(\d+)([.)]))( \[[ xX]\])?(\s+)/.exec(line);
-  if (!m) return null;
-  const [whole, indent, bullet, num, delim, task, space] = m;
-  // Enter on an empty item ends the list.
-  if (line.length === whole.length && text.slice(at, text.indexOf("\n", at) < 0 ? text.length : text.indexOf("\n", at)).trim() === "") {
-    return { text: text.slice(0, lineStart) + text.slice(at), caret: lineStart };
-  }
-  const next = indent + (num ? `${Number(num) + 1}${delim}` : bullet) + (task ? " [ ]" : "") + space;
-  return { text: text.slice(0, at) + "\n" + next + text.slice(at), caret: at + 1 + next.length };
-}
-
 /** Open `[[` link at the caret: where the name starts and what was typed so far. */
-function pickAt(text: string, caret: number): { start: number; q: string } | null {
-  const before = text.slice(0, caret);
+function pickAt(line: string, col: number): { at: number; q: string } | null {
+  const before = line.slice(0, col);
   const at = before.lastIndexOf("[[");
   if (at < 0) return null;
   const q = before.slice(at + 2);
-  if (/[\n\]]/.test(q)) return null;
-  return { start: at + 2, q };
+  if (/[\]|]/.test(q)) return null;
+  // Inside a link that's already closed: that's for the "Open …" chip, not suggestions.
+  const after = line.slice(col);
+  const close = after.indexOf("]]");
+  const open = after.indexOf("[[");
+  if (close >= 0 && (open < 0 || close < open)) return null;
+  return { at: at + 2, q };
 }
 
-export function Editor({ text, onChange, mono }: { text: string; onChange: (t: string) => void; mono: boolean }) {
+/** The [[link]] around column `col`, if any: its target. */
+function linkAt(line: string, col: number): string | null {
+  for (const m of line.matchAll(/\[\[([^\]\n]+?)\]\]/g)) {
+    if (col >= m.index! && col <= m.index! + m[0].length) return m[1].split("|")[0].split("#")[0].trim() || null;
+  }
+  return null;
+}
+
+/** Cycle the task box on a line: plain → `- [ ]` → `- [x]` → `- [ ]`. */
+export function cycleTask(line: string): string {
+  if (/^\s*([-*+]|\d+[.)]) \[ \] /.test(line)) return line.replace("[ ]", "[x]");
+  if (/^\s*([-*+]|\d+[.)]) \[[xX]\] /.test(line)) return line.replace(/\[[xX]\]/, "[ ]");
+  if (/^\s*[-*+] /.test(line)) return line.replace(/^(\s*)[-*+] /, "$1- [ ] ");
+  return line.replace(/^(\s*)/, "$1- [ ] ");
+}
+
+export function Editor({ path, text, onChange, mono }: { path: string; text: string; onChange: (t: string) => void; mono: boolean }) {
   const s = useStore();
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const [pick, setPick] = useState<{ start: number; q: string } | null>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
   const [focused, setFocused] = useState(false);
+  const [caret, setCaret] = useState<{ line: string; col: number; pos: number }>({ line: "", col: 0, pos: 0 });
+  const [tip, setTip] = useState<string | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
-  // Jump to a line (from search, the outline or a `#heading` link).
+  // What a tap on a link, tag or checkbox does; read at tap time so it sees fresh state.
+  const handlers = useRef<LiveHandlers>(null!);
+  handlers.current = {
+    link: (t) => void s.openLink(path, t),
+    href: (href) => {
+      if (/^https?:|^mailto:/i.test(href)) void openUrl(href).catch(() => undefined);
+      else void s.openLink(path, decodeURIComponent(href).replace(/\.md$/, ""));
+    },
+    tag: (t) => s.browse("search", t),
+    peek: async (t) => {
+      haptic.press();
+      s.setOverlay({ kind: "peek", path: await api.resolve(path, t) });
+    },
+    exists: (t) => {
+      const name = t.split("#")[0].trim().toLowerCase().replace(/\.md$/, "");
+      return !name || s.notes.some((n) => stem(n).toLowerCase() === name || leaf(n).toLowerCase() === name || stem(n).toLowerCase().endsWith("/" + name));
+    },
+  };
+
   useEffect(() => {
-    const line = s.pendingLine.current;
-    const el = ref.current;
-    if (line === null || !el) return;
-    s.pendingLine.current = null;
-    const lines = text.split("\n");
-    const pos = lines.slice(0, line).reduce((n, l) => n + l.length + 1, 0);
-    requestAnimationFrame(() => {
-      el.setSelectionRange(pos, pos + (lines[line]?.length ?? 0));
-      const lh = parseFloat(getComputedStyle(el).lineHeight) || 24;
-      el.closest(".note-scroll")?.scrollTo({ top: Math.max(0, line * lh - 120), behavior: "smooth" });
+    const v = new EditorView({
+      parent: host.current!,
+      state: EditorState.create({
+        doc: text,
+        extensions: [
+          history(),
+          markdown({ base: markdownLanguage }),
+          keymap.of([...defaultKeymap, ...historyKeymap]),
+          EditorView.lineWrapping,
+          placeholder("Start writing…"),
+          EditorView.contentAttributes.of({ spellcheck: "true", autocapitalize: "sentences", autocorrect: "on", "aria-label": "Note text" }),
+          livePreview(handlers),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) onChangeRef.current(u.state.doc.toString());
+            if (u.focusChanged) setFocused(u.view.hasFocus);
+            if (u.docChanged || u.selectionSet) {
+              const head = u.state.selection.main.head;
+              const line = u.state.doc.lineAt(head);
+              setCaret({ line: line.text, col: head - line.from, pos: head });
+            }
+          }),
+        ],
+      }),
     });
-  }, [s.reload, text === "" ? 0 : 1]);
-
-  // Enter on Android keyboards arrives as `beforeinput`, not always as a key event.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const h = (e: InputEvent) => {
-      if (e.inputType !== "insertLineBreak" && e.inputType !== "insertParagraph") return;
-      if (el.selectionStart !== el.selectionEnd) return;
-      const r = continueList(el.value, el.selectionStart);
-      if (!r) return;
-      e.preventDefault();
-      const at = el.selectionStart;
-      // Express the change as one replacement so it can be undone.
-      let a = 0;
-      while (a < at && r.text[a] === el.value[a]) a++;
-      const tailOld = el.value.length;
-      const tailNew = r.text.length;
-      let b = 0;
-      while (b < tailOld - a && b < tailNew - a && el.value[tailOld - 1 - b] === r.text[tailNew - 1 - b]) b++;
-      replaceRange(el, a, tailOld - b, r.text.slice(a, tailNew - b), [r.caret, r.caret]);
+    view.current = v;
+    // Jump to a line (from search, the outline or a `#heading` link) without opening the keyboard.
+    const line = s.pendingLine.current;
+    if (line !== null) {
+      s.pendingLine.current = null;
+      const l = v.state.doc.line(Math.min(v.state.doc.lines, line + 1));
+      v.dispatch({ selection: EditorSelection.range(l.from, l.to), effects: EditorView.scrollIntoView(l.from, { y: "center" }) });
+    }
+    // Today's note opens ready to type at its end.
+    const want = s.focusPending.current;
+    if (want) {
+      s.focusPending.current = null;
+      requestAnimationFrame(() => {
+        v.focus();
+        v.dispatch({ selection: { anchor: want === "end" ? v.state.doc.length : 0 }, scrollIntoView: true });
+      });
+    }
+    // A new note's title: Enter moves on to the text.
+    const focus = (e: Event) => {
+      const end = (e as CustomEvent<string | undefined>).detail === "end";
+      v.focus();
+      if (end) v.dispatch({ selection: { anchor: v.state.doc.length }, scrollIntoView: true });
     };
-    el.addEventListener("beforeinput", h);
-    return () => el.removeEventListener("beforeinput", h);
+    window.addEventListener("emerald:focus-editor", focus);
+    return () => {
+      window.removeEventListener("emerald:focus-editor", focus);
+      v.destroy();
+      view.current = null;
+    };
   }, []);
 
-  // Keep the text area as tall as its text, so the page scrolls as one.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = el.scrollHeight + "px";
-  }, [text]);
-
+  // ---------------------------------------------------------------- suggestions and links
+  const pick = focused ? pickAt(caret.line, caret.col) : null;
   const suggestions = useMemo(() => {
     if (!pick) return [];
     return s.notes
@@ -103,46 +140,57 @@ export function Editor({ text, onChange, mono }: { text: string; onChange: (t: s
       .sort((a, b) => b.score! - a.score!)
       .slice(0, 6)
       .map((x) => x.n);
-  }, [pick, s.notes]);
+  }, [pick?.q, pick?.at, s.notes]);
+  const here = focused && !pick ? linkAt(caret.line, caret.col) : null;
 
-  const update = (el: HTMLTextAreaElement) => {
-    onChange(el.value);
-    setPick(pickAt(el.value, el.selectionStart));
-  };
   const choose = (note: string) => {
-    const el = ref.current;
-    if (!el || !pick) return;
+    const v = view.current;
+    if (!v || !pick) return;
     // Short name when it's unique in the vault, as Obsidian writes it.
     const short = leaf(note);
     const unique = s.notes.filter((n) => leaf(n).toLowerCase() === short.toLowerCase()).length === 1;
     const name = unique ? short : stem(note);
-    const closes = el.value.slice(el.selectionStart, el.selectionStart + 2) === "]]";
-    const end = el.selectionStart + (closes ? 2 : 0);
-    replaceRange(el, pick.start, end, name + "]]");
-    setPick(null);
+    const lineFrom = caret.pos - caret.col;
+    const from = lineFrom + pick.at;
+    const closes = v.state.sliceDoc(caret.pos, caret.pos + 2) === "]]";
+    const to = caret.pos + (closes ? 2 : 0);
+    v.dispatch({ changes: { from, to, insert: name + "]]" }, selection: { anchor: from + name.length + 2 } });
   };
 
   // ---------------------------------------------------------------- toolbar
-  const wrap = (mark: string) => {
-    const el = ref.current!;
-    const [a, b] = [el.selectionStart, el.selectionEnd];
-    const sel = el.value.slice(a, b);
-    if (sel.startsWith(mark) && sel.endsWith(mark) && sel.length >= mark.length * 2) {
-      replaceRange(el, a, b, sel.slice(mark.length, -mark.length), [a, b - mark.length * 2]);
-    } else {
-      replaceRange(el, a, b, mark + sel + mark, [a + mark.length, b + mark.length]);
-    }
+  const run = (f: (v: EditorView) => void) => {
+    const v = view.current;
+    if (!v) return;
+    f(v);
+    v.focus();
   };
-  /** Change the start of every selected line. */
-  const lines = (fn: (line: string) => string) => {
-    const el = ref.current!;
-    const v = el.value;
-    const a = v.lastIndexOf("\n", el.selectionStart - 1) + 1;
-    let b = v.indexOf("\n", el.selectionEnd);
-    if (b < 0) b = v.length;
-    const out = v.slice(a, b).split("\n").map(fn).join("\n");
-    replaceRange(el, a, b, out, [a + out.length, a + out.length]);
-  };
+  const wrap = (mark: string) =>
+    run((v) =>
+      v.dispatch(
+        v.state.changeByRange((r) => {
+          const sel = v.state.sliceDoc(r.from, r.to);
+          if (sel.length >= mark.length * 2 && sel.startsWith(mark) && sel.endsWith(mark)) {
+            return { changes: { from: r.from, to: r.to, insert: sel.slice(mark.length, -mark.length) }, range: EditorSelection.range(r.from, r.to - mark.length * 2) };
+          }
+          return { changes: [{ from: r.from, insert: mark }, { from: r.to, insert: mark }], range: EditorSelection.range(r.from + mark.length, r.to + mark.length) };
+        }),
+      ),
+    );
+  /** Change every selected line. */
+  const lines = (fn: (line: string) => string) =>
+    run((v) => {
+      const { from, to } = v.state.selection.main;
+      const a = v.state.doc.lineAt(from);
+      const b = v.state.doc.lineAt(to);
+      const changes = [];
+      for (let n = a.number; n <= b.number; n++) {
+        const l = v.state.doc.line(n);
+        const t = fn(l.text);
+        if (t !== l.text) changes.push({ from: l.from, to: l.to, insert: t });
+      }
+      const cs = v.state.changes(changes);
+      v.dispatch({ changes: cs, selection: { anchor: cs.mapPos(v.state.doc.line(b.number).to, 1) } });
+    });
   const heading = () =>
     lines((l) => {
       const m = /^(#{1,6}) /.exec(l);
@@ -150,44 +198,53 @@ export function Editor({ text, onChange, mono }: { text: string; onChange: (t: s
       return m[1].length >= 3 ? l.slice(m[0].length) : "#" + l;
     });
   const bullet = () => lines((l) => (/^\s*[-*+] (?!\[)/.test(l) ? l.replace(/^(\s*)[-*+] /, "$1") : l.replace(/^(\s*)/, "$1- ")));
-  const task = () =>
-    lines((l) =>
-      /^\s*[-*+] \[[ xX]\] /.test(l) ? l.replace(/^(\s*)[-*+] \[[ xX]\] /, "$1") : /^\s*[-*+] /.test(l) ? l.replace(/^(\s*)[-*+] /, "$1- [ ] ") : l.replace(/^(\s*)/, "$1- [ ] "),
-    );
-  const indent = () => lines((l) => "  " + l);
-  const outdent = () => lines((l) => l.replace(/^( {1,2}|\t)/, ""));
-  const insert = (t: string) => {
-    const el = ref.current!;
-    replaceRange(el, el.selectionStart, el.selectionEnd, t);
-    update(el);
-  };
+  const insert = (t: string) =>
+    run((v) => v.dispatch(v.state.replaceSelection(t)));
 
   const tools: Array<[IconName, string, () => void]> = [
     ["bold", "Bold", () => wrap("**")],
     ["italic", "Italic", () => wrap("*")],
     ["heading", "Heading", heading],
     ["bullets", "List", bullet],
-    ["task", "Checkbox", task],
+    ["task", "Checkbox", () => lines(cycleTask)],
     ["link", "Link a note", () => insert("[[")],
     ["tag", "Tag", () => insert("#")],
-    ["outdent", "Outdent", outdent],
-    ["indent", "Indent", indent],
+    ["outdent", "Outdent", () => lines((l) => l.replace(/^( {1,2}|\t)/, ""))],
+    ["indent", "Indent", () => lines((l) => "  " + l)],
   ];
+
+  // Long-press a toolbar button to see its name; a long press doesn't run it.
+  const press = useRef<{ timer: number; fired: boolean }>({ timer: 0, fired: false });
+  const tipTimer = useRef(0);
+  const toolProps = (label: string, action: () => void) => ({
+    "aria-label": label,
+    onPointerDown: (e: React.PointerEvent) => {
+      // Keep the keyboard open: don't let the button take focus.
+      e.preventDefault();
+      press.current.fired = false;
+      clearTimeout(press.current.timer);
+      press.current.timer = window.setTimeout(() => {
+        press.current.fired = true;
+        haptic.tick();
+        clearTimeout(tipTimer.current);
+        setTip(label);
+      }, 450);
+    },
+    onPointerUp: () => {
+      clearTimeout(press.current.timer);
+      if (press.current.fired) tipTimer.current = window.setTimeout(() => setTip(null), 1200);
+    },
+    onPointerLeave: () => clearTimeout(press.current.timer),
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    onClick: () => {
+      if (press.current.fired) return;
+      action();
+    },
+  });
 
   return (
     <>
-      <textarea
-        ref={ref}
-        className={"editor" + (mono ? " mono" : "")}
-        value={text}
-        placeholder="Start writing…"
-        spellCheck
-        autoCapitalize="sentences"
-        onChange={(e) => update(e.currentTarget)}
-        onSelect={(e) => setPick(pickAt(e.currentTarget.value, e.currentTarget.selectionStart))}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setTimeout(() => setFocused(false), 150)}
-      />
+      <div ref={host} className={"cm-host" + (mono ? " mono" : "")} />
       {focused && (
         <div className="keyboard-bar">
           {pick && suggestions.length > 0 && (
@@ -201,14 +258,23 @@ export function Editor({ text, onChange, mono }: { text: string; onChange: (t: s
               ))}
             </div>
           )}
+          {here && (
+            <div className="suggestions">
+              <button className="open-link" onPointerDown={(e) => e.preventDefault()} onClick={() => void s.openLink(path, here)}>
+                <Icon name="link" size={16} />
+                <span>Open {leaf(here)}</span>
+                <Icon name="fwd" size={16} />
+              </button>
+            </div>
+          )}
+          {tip && <div className="tool-tip">{tip}</div>}
           <div className="tools">
-            {tools.map(([icon, label, run]) => (
-              // Keep the keyboard open: don't let the button take focus.
-              <button key={label} aria-label={label} onPointerDown={(e) => e.preventDefault()} onClick={run}>
+            {tools.map(([icon, label, action]) => (
+              <button key={label} {...toolProps(label, action)}>
                 <Icon name={icon} size={20} />
               </button>
             ))}
-            <button aria-label="Hide keyboard" onPointerDown={(e) => e.preventDefault()} onClick={() => ref.current?.blur()}>
+            <button {...toolProps("Hide keyboard", () => view.current?.contentDOM.blur())}>
               <Icon name="hide" size={20} />
             </button>
           </div>

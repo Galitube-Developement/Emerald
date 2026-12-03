@@ -667,6 +667,7 @@ pub fn run() {
     #[cfg(mobile)]
     {
         builder = builder.plugin(tauri_plugin_haptics::init());
+        builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     }
     #[cfg(target_os = "android")]
     {
