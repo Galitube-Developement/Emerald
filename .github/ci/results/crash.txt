@@ -1,0 +1,17 @@
+--------- beginning of crash
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: FATAL EXCEPTION: main
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: Process: dev.emerald.mobile, PID: 3109
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method 'java.lang.Class java.lang.Object.getClass()' on a null object reference
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at zl1.<init>(r8-map-id-59a540091f3cbfd7dd6556174c48831494b8af63664fa080501489a25f87494c:57)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at km1.e(r8-map-id-59a540091f3cbfd7dd6556174c48831494b8af63664fa080501489a25f87494c:144)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at oj.f(r8-map-id-59a540091f3cbfd7dd6556174c48831494b8af63664fa080501489a25f87494c:28)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at app.tauri.barcodescanner.BarcodeScannerPlugin.a(r8-map-id-59a540091f3cbfd7dd6556174c48831494b8af63664fa080501489a25f87494c:293)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at ay.run(r8-map-id-59a540091f3cbfd7dd6556174c48831494b8af63664fa080501489a25f87494c:97)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at android.os.Handler.handleCallback(Handler.java:958)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at android.os.Handler.dispatchMessage(Handler.java:99)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at android.os.Looper.loopOnce(Looper.java:205)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at android.os.Looper.loop(Looper.java:294)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at android.app.ActivityThread.main(ActivityThread.java:8177)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at java.lang.reflect.Method.invoke(Native Method)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at com.android.internal.os.RuntimeInit$MethodAndArgsCaller.run(RuntimeInit.java:552)
+12-03 20:39:41.190  3109  3109 E AndroidRuntime: 	at com.android.internal.os.ZygoteInit.main(ZygoteInit.java:971)
