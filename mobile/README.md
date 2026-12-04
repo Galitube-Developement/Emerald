@@ -11,7 +11,7 @@ private storage and sync with any Emerald Server.
 - Vaults: start writing, create empty vaults, open a vault from your server, switch and remove vaults
 - Files tree with folders, sorting (name, last edited, created) and folding
 - Live-preview editor: Markdown shows only on the line you're editing; `[[links]]`, `#tags` and checkboxes stay tappable; an "Open …" chip when the cursor is in a link
-- Formatting bar above the keyboard (long-press a button for its name), lists that continue on Enter, `[[` note suggestions, outgoing-link chips
+- Formatting bar above the keyboard with Undo and Redo (long-press a button for its name), lists that continue on Enter, `[[` note suggestions, outgoing-link chips
 - Search (paths, text, `#tags`), command palette (notes, text, theme, text size, Sync now, Trash), daily notes (`Daily/YYYY-MM-DD.md`)
 - Links, backlinks with context, and outline in a bottom sheet
 - Graph view with folder colours and a "This note" local graph
