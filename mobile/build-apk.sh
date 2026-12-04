@@ -62,12 +62,6 @@ printf '%s\n' '-keep class dev.emerald.mobile.InstallerPlugin { *; }' '-keep cla
 printf '%s\n' '-keep class * implements com.google.firebase.components.ComponentRegistrar { public <init>(); }' \
   '-keep class com.google.mlkit.** { *; }' '-keep class com.google.android.gms.internal.mlkit_vision_** { *; }' \
   >> src-tauri/gen/android/app/proguard-rules.pro
-# The QR scanner's ML Kit starts its parts by reflection, through their no-argument
-# constructors. R8 (full mode) drops those constructors, ML Kit then never starts and the
-# app crashed on the first camera frame. Keep them, and ML Kit's own classes.
-printf '%s\n' '-keep class * implements com.google.firebase.components.ComponentRegistrar { public <init>(); }' \
-  '-keep class com.google.mlkit.** { *; }' '-keep class com.google.android.gms.internal.mlkit_vision_** { *; }' \
-  >> src-tauri/gen/android/app/proguard-rules.pro
 npx tauri icon ../assets/emerald-512.png
 npx tauri android build --apk --target aarch64 --ci
 
