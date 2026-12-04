@@ -60,6 +60,8 @@ Checksums are in [`SHA256SUMS`](https://github.com/Galitube-Developement/Emerald
 
 Prefer to build it yourself? `cargo run --locked --bin emerald` works too.
 
+📱 **Android: closed testing on Google Play.** The Android app is in a closed test on Google Play. To join, email [hi@galitube.de](mailto:hi@galitube.de) with the Google account you use on your phone, and you'll be added as a tester.
+
 ---
 
 <a id="tour"></a>
@@ -241,7 +243,9 @@ To release, list the changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.m
 
 **Available now:** the native desktop editor, local folders, Markdown preview, note links, backlinks, graph, search, daily notes and automatic self-hosted sync. The client currently loads the Markdown text of the vault to search and build links.
 
-**Not in this release:** canvas, plugin compatibility, rich embeds, version history, mobile clients and end-to-end encryption.
+**In testing:** the Android app, in a closed test on Google Play. Email [hi@galitube.de](mailto:hi@galitube.de) to join.
+
+**Not in this release:** canvas, plugin compatibility, rich embeds, version history, an iOS app and end-to-end encryption.
 
 ---
 

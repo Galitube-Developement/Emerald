@@ -1,7 +1,7 @@
 // Settings: Sync, Appearance, Vaults and About, like the desktop's Settings window.
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
-import { api, badName, errText, type Channel, type SyncInfo, type UpdateInfo } from "../api";
+import { api, badName, errText, PLAY, type Channel, type SyncInfo, type UpdateInfo } from "../api";
 import { copy } from "../clipboard";
 import { haptic } from "../haptics";
 import { render } from "../markdown";
@@ -12,13 +12,15 @@ import { useBack, useUI } from "../ui";
 import { ConnectForm, VaultChoice, type Credentials } from "./SyncSetup";
 
 type Section = "sync" | "appearance" | "vaults" | "updates" | "about";
-const SECTIONS: Array<[Section, IconName, string]> = [
+const ALL_SECTIONS: Array<[Section, IconName, string]> = [
   ["sync", "cloud", "Sync"],
   ["appearance", "theme", "Appearance"],
   ["vaults", "vault", "Vaults"],
   ["updates", "update", "Updates"],
   ["about", "info", "About"],
 ];
+// Google Play delivers the Play version's updates.
+const SECTIONS = ALL_SECTIONS.filter(([id]) => !(PLAY && id === "updates"));
 
 export function Settings({ section }: { section?: Section }) {
   const s = useStore();
@@ -50,7 +52,7 @@ export function Settings({ section }: { section?: Section }) {
         {at === "sync" && <SyncSection />}
         {at === "appearance" && <AppearanceSection />}
         {at === "vaults" && <VaultsSection />}
-        {at === "updates" && <UpdatesSection />}
+        {at === "updates" && !PLAY && <UpdatesSection />}
         {at === "about" && <AboutSection />}
       </div>
     </div>
@@ -432,7 +434,7 @@ function AboutSection() {
     <div className="section about">
       <img src="/emerald.png" width={72} height={72} alt="" />
       <h2>Emerald for Android</h2>
-      <p className="muted">Version {s.view.version} · preview</p>
+      <p className="muted">Version {s.view.version} · preview{PLAY ? " · updates through Google Play" : ""}</p>
       <p>Your notes are plain Markdown files. They sync only with an Emerald server you run yourself. No account, no telemetry.</p>
       <h3>Gestures</h3>
       <ul className="gestures">

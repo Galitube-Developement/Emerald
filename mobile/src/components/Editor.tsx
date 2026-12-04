@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, fuzzy, leaf, stem } from "../api";
@@ -51,6 +51,8 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
   const [focused, setFocused] = useState(false);
   const [caret, setCaret] = useState<{ line: string; col: number; pos: number }>({ line: "", col: 0, pos: 0 });
   const [tip, setTip] = useState<string | null>(null);
+  // How many steps Undo and Redo can go, to grey out their buttons.
+  const [depth, setDepth] = useState({ undo: 0, redo: 0 });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
@@ -88,6 +90,7 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
           livePreview(handlers),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
+            if (u.transactions.length) setDepth({ undo: undoDepth(u.state), redo: redoDepth(u.state) });
             if (u.focusChanged) setFocused(u.view.hasFocus);
             if (u.docChanged || u.selectionSet) {
               const head = u.state.selection.main.head;
@@ -201,7 +204,9 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
   const insert = (t: string) =>
     run((v) => v.dispatch(v.state.replaceSelection(t)));
 
-  const tools: Array<[IconName, string, () => void]> = [
+  const tools: Array<[IconName, string, () => void, boolean?]> = [
+    ["undo", "Undo", () => run(undo), depth.undo === 0],
+    ["redo", "Redo", () => run(redo), depth.redo === 0],
     ["bold", "Bold", () => wrap("**")],
     ["italic", "Italic", () => wrap("*")],
     ["heading", "Heading", heading],
@@ -269,8 +274,8 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
           )}
           {tip && <div className="tool-tip">{tip}</div>}
           <div className="tools">
-            {tools.map(([icon, label, action]) => (
-              <button key={label} {...toolProps(label, action)}>
+            {tools.map(([icon, label, action, off]) => (
+              <button key={label} {...toolProps(label, action)} disabled={off}>
                 <Icon name={icon} size={20} />
               </button>
             ))}

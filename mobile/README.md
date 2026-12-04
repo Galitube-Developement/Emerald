@@ -11,7 +11,7 @@ private storage and sync with any Emerald Server.
 - Vaults: start writing, create empty vaults, open a vault from your server, switch and remove vaults
 - Files tree with folders, sorting (name, last edited, created) and folding
 - Live-preview editor: Markdown shows only on the line you're editing; `[[links]]`, `#tags` and checkboxes stay tappable; an "Open …" chip when the cursor is in a link
-- Formatting bar above the keyboard (long-press a button for its name), lists that continue on Enter, `[[` note suggestions, outgoing-link chips
+- Formatting bar above the keyboard with Undo and Redo (long-press a button for its name), lists that continue on Enter, `[[` note suggestions, outgoing-link chips
 - Search (paths, text, `#tags`), command palette (notes, text, theme, text size, Sync now, Trash), daily notes (`Daily/YYYY-MM-DD.md`)
 - Links, backlinks with context, and outline in a bottom sheet
 - Graph view with folder colours and a "This note" local graph
@@ -54,6 +54,17 @@ npm run android:build   # release APK (sign it before installing)
 
 The GitHub Actions workflow `.github/workflows/android.yml` builds a debug APK on every push
 to `mobile-android`; download it from the run's artifacts and install it on your phone.
+
+## Google Play version
+
+`STORE=play bash build-apk.sh` builds the version for Google Play: a signed app bundle
+(`dist/Emerald-Client_Android.aab`, 64-bit ARM and x86) without the in-app updater, since
+Play delivers its updates. Settings › Updates, the daily update check, the installer plugin
+and the permission to install apps are left out (`PLAY` in `src/api.ts`, `cfg(play)` in
+`src-tauri`). The workflow `.github/workflows/play.yml` builds it for a tag such as
+`play/v2.4.0`; upload the artifact to a testing track in the Play Console. It is its own app,
+`ch.galitubeproductions.emerald` (the APK from GitHub is `dev.emerald.mobile`), so both can
+be installed side by side.
 
 ## Not yet
 

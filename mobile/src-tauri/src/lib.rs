@@ -624,23 +624,30 @@ async fn update_install(app: Shared<'_>, handle: tauri::AppHandle) -> Result<&'s
     install_apk(&handle, &path)
 }
 
-#[cfg(target_os = "android")]
+/// The Android package the Kotlin plugins are in; build-apk.sh moves them there. The Google
+/// Play version is its own app, so it can sit next to the APK from GitHub.
+#[cfg(all(target_os = "android", not(play)))]
+const ANDROID_PACKAGE: &str = "dev.emerald.mobile";
+#[cfg(all(target_os = "android", play))]
+const ANDROID_PACKAGE: &str = "ch.galitubeproductions.emerald";
+
+#[cfg(all(target_os = "android", not(play)))]
 struct Installer(tauri::plugin::PluginHandle<tauri::Wry>);
 
 /// The Kotlin half (android/InstallerPlugin.kt, copied into the generated Android project
 /// by build-apk.sh) opens the system installer for an APK in the cache folder.
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(play)))]
 fn installer_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("installer")
         .setup(|app, api| {
-            let h = api.register_android_plugin("dev.emerald.mobile", "InstallerPlugin")?;
+            let h = api.register_android_plugin(ANDROID_PACKAGE, "InstallerPlugin")?;
             app.manage(Installer(h));
             Ok(())
         })
         .build()
 }
 
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", not(play)))]
 fn install_apk(handle: &tauri::AppHandle, path: &std::path::Path) -> Result<&'static str, String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -655,9 +662,15 @@ fn install_apk(handle: &tauri::AppHandle, path: &std::path::Path) -> Result<&'st
     Ok(if a.needs_permission { "permission" } else { "installing" })
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(all(not(target_os = "android"), not(play)))]
 fn install_apk(_: &tauri::AppHandle, path: &std::path::Path) -> Result<&'static str, String> {
     Err(format!("Downloaded to {}. Installing works on Android only.", path.display()))
+}
+
+/// The Google Play version is updated by Play; the interface never offers an install.
+#[cfg(play)]
+fn install_apk(_: &tauri::AppHandle, _: &std::path::Path) -> Result<&'static str, String> {
+    Err("Updates come from Google Play.".into())
 }
 
 #[cfg(target_os = "android")]
@@ -669,7 +682,7 @@ struct Torch(tauri::plugin::PluginHandle<tauri::Wry>);
 fn torch_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("torch")
         .setup(|app, api| {
-            let h = api.register_android_plugin("dev.emerald.mobile", "TorchPlugin")?;
+            let h = api.register_android_plugin(ANDROID_PACKAGE, "TorchPlugin")?;
             app.manage(Torch(h));
             Ok(())
         })
@@ -707,7 +720,11 @@ pub fn run() {
     }
     #[cfg(target_os = "android")]
     {
-        builder = builder.plugin(installer_plugin()).plugin(torch_plugin());
+        builder = builder.plugin(torch_plugin());
+    }
+    #[cfg(all(target_os = "android", not(play)))]
+    {
+        builder = builder.plugin(installer_plugin());
     }
     builder
         .setup(|app| {
