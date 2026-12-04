@@ -126,6 +126,6 @@ Emerald is open source under the MIT licence. The desktop app and the server for
 
 | Asset | Requirement | Source |
 |---|---|---|
-| App icon | 512 × 512 PNG, 32-bit | `assets/emerald-512.png` |
-| Feature graphic | 1024 × 500 PNG or JPEG, no transparency | still to be made |
+| App icon | 512 × 512 PNG, 32-bit, square (Play rounds it) | `graphics/icon-play-512.png`; `graphics/icon-rounded-512.png` is for elsewhere |
+| Feature graphic | 1024 × 500 PNG or JPEG, no transparency | `graphics/feature-graphic-1024x500.png` |
 | Phone screenshots | 2 to 8, 16:9 or 9:16, 320–3840 px per side | from a phone or emulator: Home, editor with live preview, Notes tree, graph, sync pairing |
