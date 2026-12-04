@@ -55,6 +55,15 @@ npm run android:build   # release APK (sign it before installing)
 The GitHub Actions workflow `.github/workflows/android.yml` builds a debug APK on every push
 to `mobile-android`; download it from the run's artifacts and install it on your phone.
 
+## Google Play version
+
+`STORE=play bash build-apk.sh` builds the version for Google Play: a signed app bundle
+(`dist/Emerald-Client_Android.aab`, 64-bit ARM and x86) without the in-app updater, since
+Play delivers its updates. Settings › Updates, the daily update check, the installer plugin
+and the permission to install apps are left out (`PLAY` in `src/api.ts`, `cfg(play)` in
+`src-tauri`). The workflow `.github/workflows/play.yml` builds it for a tag such as
+`play/v2.4.0`; upload the artifact to a testing track in the Play Console.
+
 ## Not yet
 
 Editor syntax highlighting, attachments and images, folder rename link updates, home-screen
