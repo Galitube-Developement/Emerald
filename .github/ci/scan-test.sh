@@ -33,6 +33,8 @@ tap "More" g; sleep 3; shot 10-more
 tap "Search" h; sleep 4; shot 11-search-keyboard
 adb shell input keyevent 111; sleep 3; shot 12-search-keyboard-closed
 adb shell pidof dev.emerald.mobile || echo "::error::app process is gone after opening the scanner"
+adb logcat -d | grep -E "ActivityManager.*emerald|Process .*emerald|emerald.*(died|killed|ANR)|libc .*Fatal|DEBUG .*(signal|Abort|#0[0-9])|lowmemorykiller|TorchPlugin|BarcodeScanner|CameraX|Camera2" | tail -40 > out/am.txt
+tr '\n' '|' < out/am.txt | head -c 6000 | sed 's/^/::error title=am::/'; echo
 adb logcat -d -b crash > out/crash.txt; adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|Exception|barcodescanner|camera" out/logcat.txt | head -80 > out/interesting.txt
 echo "::group::crash buffer"; cat out/crash.txt; echo "::endgroup::"

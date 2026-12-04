@@ -39,4 +39,4 @@ jobs:
         run: |
           rm -rf .github/ci/results && mkdir -p .github/ci/results && cp -r out/. .github/ci/results/ && rm -f .github/ci/results/ui.xml
           git config user.name "github-actions" && git config user.email "github-actions@users.noreply.github.com"
-          git add -f .github/ci/results && git commit -qm "CI: scan test results [skip ci]" && git pull --rebase -q origin ${{ github.ref_name }} && git push origin HEAD:${{ github.ref_name }}
+          git add -f .github/ci/results && git commit -qm "CI: scan test results [skip ci]" && git pull --rebase --autostash -q origin ${{ github.ref_name }} && git push origin HEAD:${{ github.ref_name }}
