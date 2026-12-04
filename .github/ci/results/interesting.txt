@@ -1,0 +1,80 @@
+12-04 04:07:09.883  3005  3159 E DialerDialerBaseApplication: Caused by: java.lang.IllegalStateException: Resources are not initialized yet. Do not call getResource() in constructors of injected classes
+12-04 04:07:09.986  1438  1518 W AsyncOperation: OperationException[Status{statusCode=unknown status code: 29503, resolution=null}]
+12-04 04:07:10.097  1670  2620 W AiAiFed : java.lang.IllegalArgumentException: Unsupported response code3
+12-04 04:07:10.098   841  3164 E BackupHelper: java.io.FileNotFoundException: /data/user_de/0/com.google.android.permissioncontroller/files/delayed_restore_permissions.xml: open failed: ENOENT (No such file or directory)
+12-04 04:07:10.098   841  3164 E BackupHelper: Caused by: android.system.ErrnoException: open failed: ENOENT (No such file or directory)
+12-04 04:07:11.047  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:11.047  1061  1061 W Telephony: registerImsRegistrationCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:11.094  2398  3115 E PhenotypeFlagCommitter: java.util.concurrent.TimeoutException: Timed out waiting for Task
+12-04 04:07:11.119  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:11.120  1061  1061 W Telephony: registerImsRegistrationCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:11.413  1593  1626 W WellbeingSettingsProvid: java.util.concurrent.TimeoutException: Waited 5000 milliseconds (plus 129238 nanoseconds delay) for lki@58e6fd3[status=PENDING, info=[inputFuture=[lkh@3ea1710[status=PENDING, setFuture=[ljp@412e209[status=PENDING, info=[inputFuture=[lki@8df2c0e[status=PENDING, info=[inputFuture=[lki@746362f[status=PENDING, info=[inputFuture=[lld@4c1943c[status=PENDING, info=[futures=[lki@3fe95c5[status=PENDING, info=[inputFuture=[lki@65fb1a[status=PENDING, info=[inputFuture=[lmb@e0a064b[status=PENDING, info=[delegate=[lng@131b828[status=PENDING, setFuture=[lki@f37c941[status=PENDING, info=[inputFuture=[lkh@358aee6[status=PENDING, info=[inputFuture=[lmb@df0bc27[status=PENDING, info=[delegate=[lng@5fe2ed4[status=PENDING, setFuture=[lkh@b76b87d[status=PENDING, info=[function=[propagating=[cac@b70d372]]]]]]]]]], function=[propagating=[bwd@ba2f3c3]]]]], function=[propagating=[bwc@6796440]]]]]]]]]], function=[propagating=[bvr@7bb5f79]]]]], function=[propagating=[cur@274b4be]]]]]]]], function=[propagating=[dce@3b7091f]]]]], function=[propagating=[bvq@6b0846c]]]]], exceptionType=[class java.lang.Throwable], fallback=[propagating=[bwc@9097a35]]]]]]], function=[propagating=[bvq@6435eca]]]]
+12-04 04:07:12.180  1011  1033 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet
+12-04 04:07:12.740  3005  3163 E PhenotypeFlagCommitter: java.util.concurrent.TimeoutException: Timed out waiting for Task
+12-04 04:07:13.096  1670  2937 W AiAiAutofill: java.lang.SecurityException: caller is not user's Augmented Autofill Service
+12-04 04:07:14.888  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:14.952   334   334 I netd    : networkAddInterface(101, eth0) -> ServiceSpecificException(64, "Machine is not on the network") <0.06ms>
+12-04 04:07:14.952   521   767 W ConnectivityService: Exception adding interface: android.os.ServiceSpecificException: Machine is not on the network (code 64)
+12-04 04:07:14.958   334   334 I netd    : networkAddRouteParcel(101, RouteInfoParcel{destination: 10.0.2.0/24, ifName: eth0, nextHop: , mtu: 0}) -> ServiceSpecificException(64, "Machine is not on the network") <0.03ms>
+12-04 04:07:14.958   521   767 E ConnectivityService: Exception in networkAddRouteParcel for non-gateway: android.os.ServiceSpecificException: Machine is not on the network (code 64)
+12-04 04:07:14.958   334   334 I netd    : networkAddRouteParcel(101, RouteInfoParcel{destination: 0.0.0.0/0, ifName: eth0, nextHop: 10.0.2.2, mtu: 1500}) -> ServiceSpecificException(64, "Machine is not on the network") <0.01ms>
+12-04 04:07:14.958   521   767 E ConnectivityService: Exception in networkAddRouteParcel for gateway: android.os.ServiceSpecificException: Machine is not on the network (code 64)
+12-04 04:07:15.076  1438  1518 W AsyncOperation: OperationException[Status{statusCode=unknown status code: 29503, resolution=null}]
+12-04 04:07:15.100  1438  1513 W AsyncOperation: OperationException[Status{statusCode=unknown status code: 29503, resolution=null}]
+12-04 04:07:15.109  1438  1513 W AsyncOperation: OperationException[Status{statusCode=unknown status code: 29503, resolution=null}]
+12-04 04:07:15.137  1438  1518 W AsyncOperation: OperationException[Status{statusCode=unknown status code: 29503, resolution=null}]
+12-04 04:07:15.527  1438  3319 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:15.757  1492  3518 W ConfigFileUtils: Failed to read asset ChimeraModuleSetList.pb: java.io.FileNotFoundException: ChimeraModuleSetList.pb
+12-04 04:07:16.186  1438  3319 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:16.206  1670  2133 W AiAiAutofill: java.lang.SecurityException: caller is not user's Augmented Autofill Service
+12-04 04:07:16.363  1492  3001 I ModuleSetMgr: Download of container feature cameraconnectivity_impl is disabled.
+12-04 04:07:16.512   521  2249 W ActivityManager: Foreground service started from background can not have location/camera/microphone access: service com.google.android.inputmethod.latin/com.google.android.apps.inputmethod.libs.dataservice.superpacks.SuperpacksForegroundTaskService
+12-04 04:07:16.700  1438  1438 E GmsCoreLogger: java.util.concurrent.ExecutionException: java.util.concurrent.TimeoutException
+12-04 04:07:16.700  1438  1438 E GmsCoreLogger: Caused by: java.util.concurrent.TimeoutException
+12-04 04:07:16.886  1438  3415 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:16.923  1438  3415 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:16.952  1011  1033 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet
+12-04 04:07:17.222  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:17.223  1061  1061 W Telephony: registerImsRegistrationCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:17.491  1011  1033 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet
+12-04 04:07:17.741  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:18.631  1011  1033 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet
+12-04 04:07:18.820  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:19.108  1805  2379 W A       : Exception while fetching versionCode for package[com.google.android.apps.tv.dreamx].
+12-04 04:07:19.108  1805  2379 W A       : android.content.pm.PackageManager$NameNotFoundException: com.google.android.apps.tv.dreamx
+12-04 04:07:19.112  1805  2379 W A       : Exception while fetching versionCode for package[com.google.android.apps.tv.launcherx].
+12-04 04:07:19.112  1805  2379 W A       : android.content.pm.PackageManager$NameNotFoundException: com.google.android.apps.tv.launcherx
+12-04 04:07:19.187   521   552 D SystemServerTimingAsync: ssm.onUnlockedUser-0_com.android.server.camera.CameraServiceProxy
+12-04 04:07:19.187   521   552 V SystemServerTimingAsync: ssm.onUnlockedUser-0_com.android.server.camera.CameraServiceProxy took to complete: 0ms
+12-04 04:07:19.218  1805  1805 E OverlaySController: android.os.DeadObjectException
+12-04 04:07:19.517   521   521 E NotificationListeners: android.os.DeadObjectException
+12-04 04:07:20.232   521   798 E AppWidgetServiceImpl: android.os.DeadObjectException
+12-04 04:07:20.286  3644  3767 W cr_AWNetworkFetcherTask: IOException during downloadToFile.
+12-04 04:07:20.286  3644  3767 W cr_AWNetworkFetcherTask: java.io.IOException: Cleartext HTTP traffic to edgedl.me.gvt1.com not permitted
+12-04 04:07:20.513   521   615 E RoleControllerManager: java.util.concurrent.TimeoutException
+12-04 04:07:21.503   521   615 E RoleControllerManager: java.util.concurrent.TimeoutException
+12-04 04:07:23.012  1593  1659 I WM-WorkerWrapper: java.util.concurrent.CancellationException: Task was cancelled.
+12-04 04:07:23.544   521   553 I ActivityManager: Start proc 3907:com.android.camera2/u0a142 for broadcast {com.android.camera2/com.android.camera.SetActivitiesCameraReceiver}
+12-04 04:07:23.550  1492  3119 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:23.576  3907  3907 I android.camera2: Using CollectorTypeCC GC.
+12-04 04:07:23.576  3907  3907 W android.camera2: Unexpected CPU variant for x86: x86_64.
+12-04 04:07:23.576  3907  3907 W android.camera2: Known variants: atom, sandybridge, silvermont, goldmont, goldmont-plus, tremont, kabylake, default
+12-04 04:07:23.664  3907  3907 E android.camera2: Not starting debugger since process cannot load the jdwp agent.
+12-04 04:07:23.777  1492  3119 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:23.946  3907  3907 D nativeloader: Configuring clns-6 for other apk /system/framework/org.apache.http.legacy.jar. target_sdk_version=1000, uses_libraries=ALL, library_path=/product/app/Camera2/lib/x86_64:/product/app/Camera2/Camera2.apk!/lib/x86_64, permitted_path=/data:/mnt/expand:/data/user/0/com.android.camera2
+12-04 04:07:23.951  3907  3907 D nativeloader: Configuring product-clns-7 for unbundled product apk /product/app/Camera2/Camera2.apk. target_sdk_version=1000, uses_libraries=, library_path=/product/app/Camera2/lib/x86_64:/product/app/Camera2/Camera2.apk!/lib/x86_64:/product/lib64:/system/product/lib64, permitted_path=/data:/mnt/expand:/data/user/0/com.android.camera2:/product/lib64:/system/product/lib64
+12-04 04:07:24.022  3907  3907 V GraphicsEnvironment: ANGLE GameManagerService for com.android.camera2: false
+12-04 04:07:24.022  3907  3907 V GraphicsEnvironment: com.android.camera2 is not listed in per-application setting
+12-04 04:07:24.075  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:24.075  1061  1061 W Telephony: registerImsRegistrationCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:24.100  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:24.209  1011  1033 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet
+12-04 04:07:24.363  1061  1061 W Telephony: registerMmTelCapabilityCallback: registration failed, no ImsService available. Exception: code: 1
+12-04 04:07:24.529   521  3978 D SystemServerTimingAsync: ssm.onCompletedEventUser-0_{|Unlocked|}_com.android.server.camera.CameraServiceProxy
+12-04 04:07:24.529   521  3978 V SystemServerTimingAsync: ssm.onCompletedEventUser-0_{|Unlocked|}_com.android.server.camera.CameraServiceProxy took to complete: 0ms
+12-04 04:07:24.849  1438  2122 E CCTFlatFileLogStore: java.util.concurrent.TimeoutException: Timed out waiting for Task
+12-04 04:07:25.007  1492  4015 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:25.040  1492  4015 W Conscrypt: Could not set socket write timeout: java.net.SocketException: Socket closed
+12-04 04:07:25.462   521   615 E RoleControllerManager: java.util.concurrent.TimeoutException
+12-04 04:07:26.463   521   615 E RoleControllerManager: java.util.concurrent.TimeoutException
+12-04 04:07:26.747  2015  4111 E TaskWorkerFactory: java.lang.NoSuchMethodException: com.android.devicelockcontroller.provision.worker.DeviceCheckInWorker.<init> [class android.content.Context, class androidx.work.WorkerParameters, interface com.google.common.util.concurrent.ListeningExecutorService]
