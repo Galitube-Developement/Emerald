@@ -120,7 +120,7 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           # Flathub sometimes answers 503 for a while; try again before failing the release.
           for i in 1 2 3 4 5 6; do
-            flatpak install --user --noninteractive flathub org.freedesktop.Sdk//25.08 org.freedesktop.Platform//25.08 && break
+            flatpak install --user --noninteractive flathub org.freedesktop.Platform//25.08 && break
             if [ "$i" = 6 ]; then exit 1; fi
             echo "Flathub install failed (attempt $i), retrying in $((i * 60)) s"
             sleep $((i * 60))
