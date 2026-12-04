@@ -1,0 +1,18 @@
+<de-DE>
+Erste Testversion von Emerald für Android.
+• Markdown-Notizen mit Live-Vorschau, [[Links]], #Tags und Checkboxen
+• Suche, Backlinks, Gliederung und Graph-Ansicht
+• Mehrere Vaults, Dateibaum und Papierkorb wie am Desktop
+• Sync mit deinem eigenen Emerald Server, Koppeln per QR-Code
+• Material Design 3 mit hellem und dunklem Design
+Die App ist vorerst auf Englisch. Noch nicht dabei: Anhänge, Bilder und Sync im Hintergrund. Fehler und Wünsche bitte über den Feedback-Link melden.
+</de-DE>
+<en-US>
+First test version of Emerald for Android.
+• Markdown notes with live preview, [[links]], #tags and checkboxes
+• Search, backlinks, outline and graph view
+• Several vaults, a file tree and a Trash shared with the desktop app
+• Sync with your own Emerald server; pair by scanning a QR code
+• Material Design 3 with light and dark themes
+Not yet included: attachments, images and background sync. Please report bugs and ideas through the feedback link.
+</en-US>
