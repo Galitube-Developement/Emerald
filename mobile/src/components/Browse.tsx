@@ -78,7 +78,7 @@ export function HomeLevel() {
               else s.setTab(t);
             }}
           >
-            <span className="nav-icon">
+            <span className="nav-icon ripple-host">
               <Icon name={icon} />
             </span>
             <span>{label}</span>

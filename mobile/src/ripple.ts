@@ -5,15 +5,20 @@ const TARGETS = "button:not(:disabled), .tree-row, .ripple";
 document.addEventListener(
   "pointerdown",
   (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>(TARGETS);
-    if (!el || el.closest(".no-ripple") || e.button !== 0) return;
+    const target = (e.target as HTMLElement).closest<HTMLElement>(TARGETS);
+    if (!target || target.closest(".no-ripple") || e.button !== 0) return;
+    // A button can keep its ripple inside one part, such as the pill of a navigation bar
+    // tab; a touch outside that part starts the wave from the part's nearest edge.
+    const el = target.querySelector<HTMLElement>(":scope > .ripple-host") ?? target;
     const r = el.getBoundingClientRect();
+    const x = Math.min(Math.max(e.clientX, r.left), r.right) - r.left;
+    const y = Math.min(Math.max(e.clientY, r.top), r.bottom) - r.top;
     const size = Math.hypot(r.width, r.height) * 2;
     const wave = document.createElement("span");
     wave.className = "ripple-wave";
     wave.style.width = wave.style.height = `${size}px`;
-    wave.style.left = `${e.clientX - r.left - size / 2}px`;
-    wave.style.top = `${e.clientY - r.top - size / 2}px`;
+    wave.style.left = `${x - size / 2}px`;
+    wave.style.top = `${y - size / 2}px`;
     el.appendChild(wave);
     const born = performance.now();
     const release = () => {

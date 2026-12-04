@@ -146,7 +146,8 @@ input,
 /* ------------------------------------------------------------- ripple + state layers */
 button,
 .tree-row,
-.ripple {
+.ripple,
+.ripple-host {
   position: relative;
   overflow: hidden;
   isolation: isolate;
