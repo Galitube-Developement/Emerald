@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type AppView } from "./api";
+import { api, PLAY, type AppView } from "./api";
 import { Compare } from "./components/Compare";
 import { BrowsePage, HomeLevel, useEdgeSwipe } from "./components/Browse";
 import { Graph } from "./components/Graph";
@@ -67,6 +67,8 @@ function useUpdateNotice() {
   const s = useStore();
   const ui = useUI();
   useEffect(() => {
+    // Google Play updates its own version.
+    if (PLAY) return;
     const KEY = "emerald.updateChecked";
     // Not on the first day: someone who just installed doesn't need an update notice.
     const first = Number(localStorage.getItem("emerald.firstRun") ?? 0) || (localStorage.setItem("emerald.firstRun", String(Date.now())), Date.now());

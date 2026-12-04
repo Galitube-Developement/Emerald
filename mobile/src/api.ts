@@ -14,6 +14,9 @@ export interface AppView {
   version: string;
   channel: Channel;
 }
+/** The Google Play version (`STORE=play` in build-apk.sh): Play delivers its updates, so
+ *  Settings › Updates and the daily update check are left out. */
+export const PLAY = import.meta.env.VITE_STORE === "play";
 /** Which releases Settings › Updates offers. */
 export type Channel = "Stable" | "Beta" | "Nightly";
 /** A newer release found by the update check. */

@@ -1,0 +1,47 @@
+name: Google Play bundle
+# Builds the Google Play version of the Android app (mobile/build-apk.sh with STORE=play):
+# a signed app bundle without the in-app updater. Push a tag such as play/v2.4.0 (or run it
+# from the Actions tab once this file is on the default branch), download the artifact and
+# upload it to a testing track in the Play Console.
+on:
+  push:
+    tags: ['play/v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version shown in the app, x.y.z (for example 2.4.0)'
+        required: true
+permissions:
+  contents: read
+jobs:
+  aab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      # A tag play/v2.4.0 gives version 2.4.0.
+      - run: VERSION="${VERSION#play/v}" bash mobile/build-apk.sh
+        env:
+          STORE: play
+          VERSION: ${{ inputs.version || github.ref_name }}
+          # Play refuses a version code it has seen before; this workflow's run number grows.
+          VERSION_CODE: ${{ github.run_number }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Emerald-Android-Play-aab
+          path: dist/Emerald-Client_Android.aab
+          if-no-files-found: error
