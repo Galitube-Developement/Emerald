@@ -85,6 +85,9 @@ printf '%s\n' '-keep class * implements com.google.firebase.components.Component
   '-keep class com.google.mlkit.** { *; }' '-keep class com.google.android.gms.internal.mlkit_vision_** { *; }' \
   >> src-tauri/gen/android/app/proguard-rules.pro
 npx tauri icon ../assets/emerald-512.png
+# Launcher icons that look like the Play icon (android/make-icons.py): `tauri icon` fills the
+# whole adaptive-icon foreground, so Android's mask cut into the gem.
+cp -r android/res/. src-tauri/gen/android/app/src/main/res/
 
 if [[ -n "$play" ]]; then
   : "${ANDROID_KEYSTORE:?The Play version must be signed with the upload key: set ANDROID_KEYSTORE}"
