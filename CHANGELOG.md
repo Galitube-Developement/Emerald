@@ -16,6 +16,7 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- With several windows open, folders in the file list no longer flicker open and closed when you move or resize a window or it syncs: each window keeps its folders as you left them.
 - Tables in the preview now fit the pane: columns share the available width and long cells wrap onto more lines, so nothing is cut off at the right edge in the side-by-side view or reading view. Text after a wide table no longer runs past the edge either.
 - Connect your phone by scanning a QR code: **Settings › Sync › Add another device** on the computer now shows a QR code next to the pairing code. In the Android app, tap **Scan QR code** on the first-start screen, in **Settings › Sync** or under **Settings › Vaults › Open from server**. It fills in the address and code, pairs, and picks the same vault as the computer.
 - Sync phone and computer without a separate server: turning on **Settings › Sync › This computer is the server** shows the QR code for your phone straight away. Both sync while they are on the same network and Emerald is open on the computer.
