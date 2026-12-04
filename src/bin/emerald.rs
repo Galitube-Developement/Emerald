@@ -631,6 +631,131 @@ fn centered<R>(ui: &mut egui::Ui, max: f32, add: impl FnOnce(&mut egui::Ui) -> R
     let rect = Rect::from_min_max(Pos2::new(left, ui.cursor().min.y), Pos2::new(left + max, ui.max_rect().bottom()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)), add).inner
 }
+/// Show Markdown so it always fits the width it gets: pipe tables are laid out here, with
+/// columns shared out across the available width and cell text wrapped, instead of growing
+/// past the edge (which also widened every paragraph after the table).
+fn show_markdown(ui: &mut egui::Ui, cache: &mut CommonMarkCache, md: &str) {
+    use emerald::markdown::{segments, Segment};
+    let width = ui.available_width();
+    ui.vertical(|ui| {
+        ui.set_max_width(width);
+        for (i, seg) in segments(md).iter().enumerate() {
+            ui.push_id(("md-seg", i), |ui| match seg {
+                Segment::Text(t) => {
+                    CommonMarkViewer::new().show(ui, cache, t);
+                }
+                Segment::Table(t) => {
+                    ui.add_space(4.);
+                    markdown_table(ui, cache, t);
+                }
+            });
+        }
+    });
+}
+/// Column widths for a table `avail` wide, from what each column needs at the least (its
+/// longest word) and at the most (its longest cell on one line), the way browsers lay out
+/// tables: everything on one line if it fits, otherwise the space beyond the least is shared
+/// by what each column still wants, and if even the least doesn't fit it is scaled down.
+fn table_widths(least: &[f32], most: &[f32], avail: f32) -> Vec<f32> {
+    let (lo, hi): (f32, f32) = (least.iter().sum(), most.iter().sum());
+    if hi <= avail {
+        return most.to_vec();
+    }
+    if lo >= avail {
+        return least.iter().map(|w| w * avail / lo).collect();
+    }
+    let t = (avail - lo) / (hi - lo);
+    least.iter().zip(most).map(|(l, m)| l + (m - l) * t).collect()
+}
+fn markdown_table(ui: &mut egui::Ui, cache: &mut CommonMarkCache, t: &emerald::markdown::Table) {
+    let p = pal();
+    let (padx, pady) = (8., 4.);
+    let cols = t.align.len();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let avail = ui.available_width().floor() - 1.;
+    // Width of text on one line, code spans in monospace.
+    let bold = egui::FontId::new(font.size, egui::FontFamily::Name("bold".into()));
+    let span = |s: &str, head: bool| {
+        s.split('`').enumerate().map(|(i, part)| {
+            let f = if i % 2 == 1 { mono.clone() } else if head { bold.clone() } else { font.clone() };
+            ui.fonts(|fs| fs.layout_no_wrap(wiki_to_plain(part), f, Color32::WHITE).size().x)
+        }).sum::<f32>()
+    };
+    let cells = |c: usize| std::iter::once((&t.header[c], true)).chain(t.rows.iter().map(move |r| (&r[c], false)));
+    let pad = 2. * padx + 4.;
+    let most: Vec<f32> = (0..cols).map(|c| cells(c).map(|(s, h)| span(s, h) + pad).fold(pad + 8., f32::max)).collect();
+    // The longest word, but no column insists on more than 40 % of the width.
+    let least: Vec<f32> = (0..cols).map(|c| cells(c).flat_map(|(s, h)| s.split_whitespace().map(move |w| (w, h))).map(|(w, h)| span(w, h) + pad).fold(pad + 8., f32::max).min(avail * 0.4).min(most[c])).collect();
+    let widths = table_widths(&least, &most, avail);
+    let left = ui.cursor().min.x;
+    let top = ui.cursor().min.y;
+    let mut lines = vec![top];
+    for (r, row) in std::iter::once(&t.header).chain(&t.rows).enumerate() {
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let resp = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            for (c, cell) in row.iter().enumerate() {
+                let w = widths[c];
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(padx as i8, pady as i8)).show(ui, |ui| {
+                        ui.set_width(w - 2. * padx);
+                        if r == 0 {
+                            ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::new(font.size, egui::FontFamily::Name("bold".into())));
+                        }
+                        ui.push_id(("cell", r, c), |ui| CommonMarkViewer::new().show(ui, cache, cell));
+                    });
+                });
+            }
+        });
+        let rect = Rect::from_min_max(Pos2::new(left, resp.response.rect.top()), Pos2::new(left + widths.iter().sum::<f32>(), resp.response.rect.bottom()));
+        if r == 0 {
+            ui.painter().set(bg, egui::Shape::rect_filled(rect, egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, p.code_bg));
+        } else if r % 2 == 0 {
+            ui.painter().set(bg, egui::Shape::rect_filled(rect, 0., p.hover.gamma_multiply(0.5)));
+        }
+        lines.push(rect.bottom());
+        ui.add_space(-ui.spacing().item_spacing.y);
+    }
+    let bottom = *lines.last().unwrap_or(&top);
+    let right = left + widths.iter().sum::<f32>();
+    let stroke = egui::Stroke::new(1.0_f32, p.line);
+    let painter = ui.painter();
+    painter.rect_stroke(Rect::from_min_max(Pos2::new(left, top), Pos2::new(right, bottom)), 4., stroke, egui::StrokeKind::Inside);
+    for y in &lines[1..lines.len() - 1] {
+        painter.hline(left..=right, *y, stroke);
+    }
+    let mut x = left;
+    for w in &widths[..cols.saturating_sub(1)] {
+        x += w;
+        painter.vline(x, top..=bottom, stroke);
+    }
+    ui.add_space(ui.spacing().item_spacing.y);
+}
+/// Table cell text roughly as shown: Markdown markers and link targets dropped.
+fn wiki_to_plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '`' | '*' | '_' | '[' | ']' | '\\' => {}
+            '(' if out.ends_with('\u{1}') => {
+                out.pop();
+                for d in chars.by_ref() {
+                    if d == ')' {
+                        break;
+                    }
+                }
+            }
+            c => out.push(c),
+        }
+        if c == ']' && chars.peek() == Some(&'(') {
+            out.push('\u{1}');
+        }
+    }
+    out.replace('\u{1}', "")
+}
 /// Rendered Markdown reads a little larger than the interface around it.
 fn reading_style(ui: &mut egui::Ui) {
     let st = ui.style_mut();
@@ -4097,7 +4222,7 @@ impl Notebook {
                                             ui.set_width(ui.available_width());
                                             ui.label(egui::RichText::new("Linked passage").small().color(p.accent));
                                             ui.push_id("peek-excerpt", |ui| {
-                                                CommonMarkViewer::new().show(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&ex)));
+                                                show_markdown(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&ex)));
                                             });
                                         });
                                     ui.add_space(10.);
@@ -4109,7 +4234,7 @@ impl Notebook {
                             }
                         }
                         ui.push_id("peek-note", |ui| {
-                            CommonMarkViewer::new().show(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&text)));
+                            show_markdown(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&text)));
                         });
                     });
                     for t in targets {
@@ -4745,7 +4870,7 @@ impl Notebook {
         for t in &targets {
             self.cache.add_link_hook(format!("emerald:{t}"));
         }
-        CommonMarkViewer::new().show(ui, &mut self.cache, &md);
+        show_markdown(ui, &mut self.cache, &md);
         let shift = ui.input(|i| i.modifiers.shift);
         let mut act = None;
         for t in targets {
@@ -7029,7 +7154,7 @@ impl Notebook {
                 }
                 match slides.get(i) {
                     Some(s) => {
-                        ui.push_id(("slide-md", i), |ui| CommonMarkViewer::new().show(ui, &mut self.cache, s));
+                        ui.push_id(("slide-md", i), |ui| show_markdown(ui, &mut self.cache, s));
                     }
                     None => {
                         ui.label(muted("This note is empty. Write slides separated by lines holding only ---."));

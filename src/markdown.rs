@@ -255,6 +255,149 @@ fn inline(s: &str, st: &mut [Style], base: Style) {
     }
 }
 
+/// A part of a Markdown document for display: running text, or a pipe table.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Segment {
+    Text(String),
+    Table(Table),
+}
+
+/// Horizontal alignment of a table column.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// A pipe table: Markdown source of each cell, header first.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Table {
+    pub align: Vec<Align>,
+    pub header: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// Split Markdown into running text and top-level pipe tables, so tables can be laid out to
+/// fit the width they get. Tables inside code fences, quotes or lists stay in the text.
+pub fn segments(md: &str) -> Vec<Segment> {
+    let lines: Vec<&str> = md.split_inclusive('\n').collect();
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut fence: Option<String> = None;
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        if let Some(f) = &fence {
+            if indent < 4 && t.trim_end().starts_with(f.as_str()) && t.trim_end().trim_start_matches(f.chars().next().unwrap_or('`')).is_empty() {
+                fence = None;
+            }
+            text.push_str(line);
+            i += 1;
+            continue;
+        }
+        if indent < 4 && (t.starts_with("```") || t.starts_with("~~~")) {
+            let c = t.chars().next().unwrap_or('`');
+            fence = Some(t.chars().take_while(|x| *x == c).collect());
+            text.push_str(line);
+            i += 1;
+            continue;
+        }
+        // A table starts with a header row and a delimiter row, after a blank line or a block.
+        let after_paragraph = text.lines().last().is_some_and(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
+        if indent < 4 && !after_paragraph && t.contains('|') && i + 1 < lines.len() {
+            let header = cells(line);
+            if let Some(align) = delimiter(lines[i + 1]) {
+                if align.len() == header.len() {
+                    let n = align.len();
+                    let fit = |mut r: Vec<String>| {
+                        r.resize(n, String::new());
+                        r
+                    };
+                    let mut rows = Vec::new();
+                    let mut j = i + 2;
+                    while j < lines.len() && !lines[j].trim().is_empty() && lines[j].contains('|') {
+                        rows.push(fit(cells(lines[j])));
+                        j += 1;
+                    }
+                    if !text.is_empty() {
+                        out.push(Segment::Text(std::mem::take(&mut text)));
+                    }
+                    out.push(Segment::Table(Table { align, header, rows }));
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        text.push_str(line);
+        i += 1;
+    }
+    if !text.is_empty() {
+        out.push(Segment::Text(text));
+    }
+    out
+}
+
+/// The cells of a table row: split at `|` outside code spans and not escaped.
+fn cells(line: &str) -> Vec<String> {
+    let mut s = line.trim();
+    s = s.strip_prefix('|').unwrap_or(s);
+    if s.ends_with('|') && !s.ends_with("\\|") {
+        s = &s[..s.len() - 1];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut tick = 0usize;
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                cur.push('|');
+                chars.next();
+            }
+            '`' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'`') {
+                    n += 1;
+                    chars.next();
+                }
+                cur.push_str(&"`".repeat(n));
+                if tick == 0 {
+                    tick = n;
+                } else if tick == n {
+                    tick = 0;
+                }
+            }
+            '|' if tick == 0 => out.push(std::mem::take(&mut cur).trim().to_owned()),
+            c => cur.push(c),
+        }
+    }
+    out.push(cur.trim().to_owned());
+    out
+}
+
+/// The alignments of a delimiter row like `|:--|:-:|--:|`, or `None` if it isn't one.
+fn delimiter(line: &str) -> Option<Vec<Align>> {
+    if !line.contains('-') {
+        return None;
+    }
+    cells(line)
+        .iter()
+        .map(|c| {
+            let d = c.trim();
+            let core = d.trim_start_matches(':').trim_end_matches(':');
+            (!core.is_empty() && core.chars().all(|x| x == '-')).then(|| match (d.starts_with(':'), d.ends_with(':')) {
+                (true, true) => Align::Center,
+                (false, true) => Align::Right,
+                _ => Align::Left,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,5 +454,21 @@ mod tests {
         assert_eq!(of("> wise words", Kind::Quiet), vec!["wise words"]);
         assert_eq!(of("---", Kind::Rule), vec!["---"]);
         assert_eq!(of("-- x", Kind::Rule), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn tables_are_split_out() {
+        let md = "# T\n\n| A | B |\n|---|:-:|\n| `x|y` | [l](u) |\n| one |\n\nafter\n```\n| a | b |\n|---|---|\n```\n";
+        let seg = segments(md);
+        assert_eq!(seg.len(), 3);
+        assert_eq!(seg[0], Segment::Text("# T\n\n".into()));
+        let Segment::Table(t) = &seg[1] else { panic!() };
+        assert_eq!(t.header, ["A", "B"]);
+        assert_eq!(t.align, [Align::Left, Align::Center]);
+        assert_eq!(t.rows, [vec!["`x|y`".to_owned(), "[l](u)".into()], vec!["one".into(), String::new()]]);
+        assert!(matches!(&seg[2], Segment::Text(s) if s.starts_with("\nafter") && s.contains("| a | b |")));
+        // Not a table: a paragraph line directly above, or no delimiter row.
+        assert_eq!(segments("text\n| a |\n|---|\n").len(), 1);
+        assert_eq!(segments("| a | b |\n| c | d |\n").len(), 1);
     }
 }
