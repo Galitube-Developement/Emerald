@@ -1986,7 +1986,8 @@ html.scanning,
 html.scanning body {
   background: transparent !important;
 }
-html.scanning #root {
+/* Everything but the scanner steps aside, whatever screen it was opened from. */
+html.scanning body > *:not(.scanner) {
   visibility: hidden;
 }
 .scanner {
