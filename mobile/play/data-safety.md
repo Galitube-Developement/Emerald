@@ -12,7 +12,10 @@ to the user's own server fall under that is not spelled out, so the table below 
 (optional, for app functionality, not shared). That is the safer answer: under-declaring is
 what gets apps rejected.
 
-**Is all collected data encrypted in transit?** Yes.
+**Is all collected data encrypted in transit?** ML Kit: yes. Sync: only if the release build
+allows HTTPS alone. Pairing with a computer's built-in server on the local network may use
+plain HTTP; check `usesCleartextTraffic` in the generated manifest of the first Play build.
+If plain HTTP is possible, answer No.
 
 **Do you provide a way for users to request that their data be deleted?** Answer according
 to the current form. Emerald itself stores no user data, and the privacy policy says so.
