@@ -624,6 +624,13 @@ async fn update_install(app: Shared<'_>, handle: tauri::AppHandle) -> Result<&'s
     install_apk(&handle, &path)
 }
 
+/// The Android package the Kotlin plugins are in; build-apk.sh moves them there. The Google
+/// Play version is its own app, so it can sit next to the APK from GitHub.
+#[cfg(all(target_os = "android", not(play)))]
+const ANDROID_PACKAGE: &str = "dev.emerald.mobile";
+#[cfg(all(target_os = "android", play))]
+const ANDROID_PACKAGE: &str = "ch.galitubeproductions.emerald";
+
 #[cfg(all(target_os = "android", not(play)))]
 struct Installer(tauri::plugin::PluginHandle<tauri::Wry>);
 
@@ -633,7 +640,7 @@ struct Installer(tauri::plugin::PluginHandle<tauri::Wry>);
 fn installer_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("installer")
         .setup(|app, api| {
-            let h = api.register_android_plugin("dev.emerald.mobile", "InstallerPlugin")?;
+            let h = api.register_android_plugin(ANDROID_PACKAGE, "InstallerPlugin")?;
             app.manage(Installer(h));
             Ok(())
         })
@@ -675,7 +682,7 @@ struct Torch(tauri::plugin::PluginHandle<tauri::Wry>);
 fn torch_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("torch")
         .setup(|app, api| {
-            let h = api.register_android_plugin("dev.emerald.mobile", "TorchPlugin")?;
+            let h = api.register_android_plugin(ANDROID_PACKAGE, "TorchPlugin")?;
             app.manage(Torch(h));
             Ok(())
         })

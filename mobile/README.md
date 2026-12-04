@@ -62,7 +62,9 @@ to `mobile-android`; download it from the run's artifacts and install it on your
 Play delivers its updates. Settings › Updates, the daily update check, the installer plugin
 and the permission to install apps are left out (`PLAY` in `src/api.ts`, `cfg(play)` in
 `src-tauri`). The workflow `.github/workflows/play.yml` builds it for a tag such as
-`play/v2.4.0`; upload the artifact to a testing track in the Play Console.
+`play/v2.4.0`; upload the artifact to a testing track in the Play Console. It is its own app,
+`ch.galitubeproductions.emerald` (the APK from GitHub is `dev.emerald.mobile`), so both can
+be installed side by side.
 
 ## Not yet
 

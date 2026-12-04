@@ -14,13 +14,17 @@
 #
 # STORE=play builds the Google Play version instead: dist/Emerald-Client_Android.aab, an
 # app bundle for 64-bit ARM and x86 (Chromebooks). Play delivers its updates, so the in-app
-# updater, its installer plugin and the permission to install apps are left out. Sign it
-# with the Play upload key; Play requires VERSION_CODE to grow with every upload.
+# updater, its installer plugin and the permission to install apps are left out. It is its
+# own app, ch.galitubeproductions.emerald (the APK is dev.emerald.mobile), so both can be
+# installed side by side. Sign it with the Play upload key; Play requires VERSION_CODE to
+# grow with every upload.
 set -euo pipefail
 cd "$(dirname "$0")"
 play=$([[ "${STORE:-}" == play ]] && echo 1 || true)
 # Read by src-tauri/build.rs (the `play` cfg) and by Vite (`PLAY` in src/api.ts).
 export STORE="${STORE:-}" VITE_STORE="${STORE:-}"
+# The Android package; it must match ANDROID_PACKAGE in src-tauri/src/lib.rs.
+pkg=$([[ -n "$play" ]] && echo ch.galitubeproductions.emerald || echo dev.emerald.mobile)
 
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
 sdkmanager=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
@@ -41,30 +45,38 @@ if [[ -n "${VERSION:-}" ]]; then
   jq --arg v "${VERSION%%-*}" --argjson c "${VERSION_CODE:-1}" '.version = $v | .bundle.android.versionCode = $c' src-tauri/tauri.conf.json > "$tmp"
   mv "$tmp" src-tauri/tauri.conf.json
 fi
+if [[ "$pkg" != dev.emerald.mobile ]]; then
+  tmp=$(mktemp)
+  jq --arg id "$pkg" '.identifier = $id' src-tauri/tauri.conf.json > "$tmp"
+  mv "$tmp" src-tauri/tauri.conf.json
+fi
 
 npm ci
 # The Android Studio project (src-tauri/gen/android) is generated, not checked in.
 rm -rf src-tauri/gen/android
 npx tauri android init --ci
+java=src-tauri/gen/android/app/src/main/java/${pkg//.//}
+# The Kotlin files in android/ are written for dev.emerald.mobile; copy them into $pkg.
+kotlin() { sed "s/^package dev\.emerald\.mobile\$/package $pkg/" "android/$1" > "$java/$1"; }
 manifest=src-tauri/gen/android/app/src/main/AndroidManifest.xml
 # In-app updates: the Kotlin half of the installer, and permission to hand an APK to
 # Android's package installer. Not in the Play version.
 if [[ -z "$play" ]]; then
-  cp android/InstallerPlugin.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+  kotlin InstallerPlugin.kt
   grep -q REQUEST_INSTALL_PACKAGES "$manifest" ||
     sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' "$manifest"
 fi
 # The scanner's flashlight, which needs CameraX at compile time (the scanner plugin brings
 # the same version at run time).
-cp android/TorchPlugin.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+kotlin TorchPlugin.kt
 printf '\ndependencies {\n    implementation("androidx.camera:camera-core:1.5.1")\n}\n' >> src-tauri/gen/android/app/build.gradle.kts
 # Room for the keyboard under the edge-to-edge window (see the file's comment).
-grep -q 'class MainActivity : TauriActivity' src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/MainActivity.kt
-cp android/MainActivity.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+grep -q 'class MainActivity : TauriActivity' "$java/MainActivity.kt"
+kotlin MainActivity.kt
 grep -q 'cache-path' src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
 # Tauri finds the plugin and its arguments by name, so the release shrinker must keep them.
-printf '%s\n' '-keep class dev.emerald.mobile.InstallerPlugin { *; }' '-keep class dev.emerald.mobile.InstallArgs { *; }' \
-  '-keep class dev.emerald.mobile.TorchPlugin { *; }' '-keep class dev.emerald.mobile.TorchArgs { *; }' \
+printf '%s\n' "-keep class $pkg.InstallerPlugin { *; }" "-keep class $pkg.InstallArgs { *; }" \
+  "-keep class $pkg.TorchPlugin { *; }" "-keep class $pkg.TorchArgs { *; }" \
   >> src-tauri/gen/android/app/proguard-rules.pro
 # The QR scanner's ML Kit starts its parts by reflection, through their no-argument
 # constructors. R8 (full mode) drops those constructors, ML Kit then never starts and the
