@@ -7,6 +7,13 @@ on:
     tags: ['v*']
 permissions:
   contents: read
+# One run at a time per branch: a run picks its beta or nightly number from the tags that
+# exist when it starts and creates its tag only when it publishes, so two runs side by side
+# picked the same number and the second failed. A newer run waits for the one in progress;
+# of several waiting runs, only the newest is kept.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   # A push to main releases the version in Cargo.toml when no tag for it exists yet.
   # A push to BetaAlpha publishes a beta and a push to premade a nightly build: the next
