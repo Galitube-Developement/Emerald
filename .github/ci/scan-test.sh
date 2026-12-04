@@ -39,3 +39,12 @@ adb logcat -d -b crash > out/crash.txt; adb logcat -d > out/logcat.txt
 grep -E "AndroidRuntime|FATAL|Exception|barcodescanner|camera" out/logcat.txt | head -80 > out/interesting.txt
 echo "::group::crash buffer"; cat out/crash.txt; echo "::endgroup::"
 head -c 3500 out/crash.txt | tr '\n' '|' | sed 's/^/::error title=crash::/'; echo
+# The scanner from Settings, on a phone that already has a vault (the common case).
+tap "More" m; sleep 3
+tap "Settings" n; sleep 3
+tap "Vaults" o; sleep 3; shot 13-vaults
+tap "Open from server" p; sleep 3; shot 14-open-from-server
+tap "Scan QR code" q; sleep 6; shot 15-scanner-from-settings
+adb shell pidof dev.emerald.mobile > out/alive-from-settings.txt || echo DEAD > out/alive-from-settings.txt
+tap "Close the scanner" r || adb shell input keyevent 4; sleep 3; shot 16-closed
+adb logcat -d -b crash > out/crash2.txt
