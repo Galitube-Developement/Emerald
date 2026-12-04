@@ -1960,6 +1960,10 @@ mark {
 }
 
 /* Top-level screens: the title starts 16px in, matching the icons' inset on the right. */
+.home-level > .topbar {
+  /* Same height with or without icon buttons, so titles sit at the same place on every tab. */
+  min-height: calc(env(safe-area-inset-top) + 64px);
+}
 .home-level > .topbar .title-area {
   padding-left: 12px;
 }
@@ -1973,4 +1977,155 @@ mark {
 }
 .keyboard-open.has-nav .toasts {
   bottom: 16px;
+}
+
+/* ------------------------------------------------------------- QR scanner */
+/* The camera runs behind the web view: while scanning, the app's own background and
+   screens step aside and only the scanner screen is drawn. */
+html.scanning,
+html.scanning body {
+  background: transparent !important;
+}
+html.scanning #root {
+  visibility: hidden;
+}
+.scanner {
+  --frame: min(72vw, 300px);
+  --mid: 46%;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  color: #fff;
+  font-family: var(--font);
+}
+.scanner-frame {
+  position: absolute;
+  left: 50%;
+  top: var(--mid);
+  width: var(--frame);
+  height: var(--frame);
+  transform: translate(-50%, -50%);
+  border-radius: 28px;
+  /* Dims everything around the square, under the text and buttons. */
+  box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.6);
+  z-index: 0;
+}
+.scanner-top,
+.scanner-text,
+.scanner-bottom {
+  z-index: 1;
+}
+.scanner-frame .corner {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  border: 4px solid var(--md-primary-fixed, #8ef5b5);
+}
+.corner.tl {
+  left: -2px;
+  top: -2px;
+  border-right: 0;
+  border-bottom: 0;
+  border-top-left-radius: 28px;
+}
+.corner.tr {
+  right: -2px;
+  top: -2px;
+  border-left: 0;
+  border-bottom: 0;
+  border-top-right-radius: 28px;
+}
+.corner.bl {
+  left: -2px;
+  bottom: -2px;
+  border-right: 0;
+  border-top: 0;
+  border-bottom-left-radius: 28px;
+}
+.corner.br {
+  right: -2px;
+  bottom: -2px;
+  border-left: 0;
+  border-top: 0;
+  border-bottom-right-radius: 28px;
+}
+.scanner-line {
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 12%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--md-primary-fixed, #8ef5b5);
+  box-shadow: 0 0 12px var(--md-primary-fixed, #8ef5b5);
+  animation: scan-line 2.4s ease-in-out infinite alternate;
+}
+@keyframes scan-line {
+  to {
+    top: 88%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scanner-line {
+    animation: none;
+    top: 50%;
+  }
+}
+.scanner-top {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 8px);
+  left: 8px;
+}
+.scanner-text {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: calc(100% - var(--mid) + var(--frame) / 2 + 28px);
+  text-align: center;
+}
+.scanner-text h2 {
+  margin: 0 0 8px;
+  font: 400 24px/32px var(--font);
+  color: #fff;
+}
+.scanner-text p {
+  margin: 0;
+  font: 400 14px/20px var(--font);
+  color: rgba(255, 255, 255, 0.8);
+}
+.scanner-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--mid) + var(--frame) / 2 + 40px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.scanner-btn {
+  width: 48px;
+  height: 48px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  border: 0;
+}
+.scanner-btn.big {
+  width: 64px;
+  height: 64px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.scanner-btn.big.on {
+  background: #fff;
+  color: #111;
+}
+.scanner-label {
+  font: 500 13px/18px var(--font);
+  color: rgba(255, 255, 255, 0.85);
 }

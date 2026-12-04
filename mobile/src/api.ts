@@ -193,13 +193,22 @@ export async function scanQr(): Promise<string | null> {
   if (state === null || state === undefined) throw new Error("The camera can't be opened on this device. Enter the address and code instead.");
   if (state !== "granted") throw new Error("Emerald needs the camera to scan the code. Allow it in Android's app settings, or enter the code instead.");
   try {
-    const r = await bs.scan({ windowed: false, formats: [bs.Format.QRCode] });
+    // Windowed: the camera shows behind the app, which draws the scanner screen on top
+    // (components/Scanner.tsx). The keyboard goes away first.
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const r = await bs.scan({ windowed: true, formats: [bs.Format.QRCode] });
     return r.content || null;
   } catch (e) {
     // cancelScan() makes the scan reject with "cancelled".
     if (/cancel/i.test(errText(e))) return null;
     throw e;
   }
+}
+
+/** Switch the flashlight of a running scan. `available` is false while the camera is still
+ *  starting and on phones without a flash. */
+export function torch(on: boolean): Promise<{ on: boolean; available: boolean }> {
+  return invoke("torch", { on });
 }
 
 /** Close the camera view of a running scanQr(), which then returns null. The camera
