@@ -16,7 +16,7 @@ tap() {
 adb shell cmd uimode night yes
 adb shell am start -n dev.emerald.mobile/.MainActivity; sleep 20; shot 01-start
 tap "Get my notes" a; sleep 4; shot 02-connect
-tap "notes.example.org" k; sleep 3; shot 02b-keyboard-open
+tap "Server address" k; sleep 3; shot 02b-keyboard-open
 tap "Scan QR code" b; sleep 4; shot 03-after-scan-tap
 tap "While using the app" c || tap "Allow" d; sleep 5; shot 04-after-allow
 sleep 6; shot 05-later
