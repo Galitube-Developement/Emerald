@@ -21,6 +21,8 @@ const paths: Record<string, string> = {
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
   edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
   close: "M6 6l12 12M18 6L6 18",
+  flash: "M13 3L5 14h6l-1 7 8-11h-6z",
+  flashOff: "M13 3l-2.6 3.6M8.2 9.6L5 14h6l-1 7 3.3-4.5M15.6 13.5L18 10h-4.6M3 3l18 18",
   sort: "M7 4v16M4 17l3 3 3-3M14 6h7M14 12h5M14 18h3",
   check: "M5 12l5 5 9-10",
   warn: "M12 4l9 16H3zM12 10v4M12 17h.01",

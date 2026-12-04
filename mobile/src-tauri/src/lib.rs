@@ -660,6 +660,43 @@ fn install_apk(_: &tauri::AppHandle, path: &std::path::Path) -> Result<&'static 
     Err(format!("Downloaded to {}. Installing works on Android only.", path.display()))
 }
 
+#[cfg(target_os = "android")]
+struct Torch(tauri::plugin::PluginHandle<tauri::Wry>);
+
+/// The QR scanner's flashlight. The Kotlin half (android/TorchPlugin.kt, copied by
+/// build-apk.sh) drives the light through the camera of the running scan.
+#[cfg(target_os = "android")]
+fn torch_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("torch")
+        .setup(|app, api| {
+            let h = api.register_android_plugin("dev.emerald.mobile", "TorchPlugin")?;
+            app.manage(Torch(h));
+            Ok(())
+        })
+        .build()
+}
+
+/// Switch the scanner's flashlight. Answers whether it is on, and whether there is one
+/// (false while the camera is still starting and on phones without a flash).
+#[derive(Serialize, Deserialize)]
+struct TorchState {
+    on: bool,
+    available: bool,
+}
+
+#[tauri::command]
+fn torch(handle: tauri::AppHandle, on: bool) -> Result<TorchState, String> {
+    #[cfg(target_os = "android")]
+    {
+        handle.state::<Torch>().0.run_mobile_plugin("set", serde_json::json!({ "on": on })).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (handle, on);
+        Ok(TorchState { on: false, available: false })
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -670,7 +707,7 @@ pub fn run() {
     }
     #[cfg(target_os = "android")]
     {
-        builder = builder.plugin(installer_plugin());
+        builder = builder.plugin(installer_plugin()).plugin(torch_plugin());
     }
     builder
         .setup(|app| {
@@ -681,6 +718,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            torch,
             app_state,
             vault_restore,
             vault_open,

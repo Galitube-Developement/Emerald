@@ -141,6 +141,8 @@ export function installMock() {
           const t = setTimeout(() => resolve({ content: "emerald://pair?server=http%3A%2F%2F192.168.1.20%3A7878&code=K7QM-9XAT&vault=Work", format: "QR_CODE" }), 3000);
           cancelScan = () => (clearTimeout(t), reject("cancelled"));
         });
+      case "torch":
+        return { on: !!(args as { on?: boolean }).on, available: true };
       case "plugin:barcode-scanner|cancel":
         cancelScan();
         return null;

@@ -41,6 +41,10 @@ npx tauri android init --ci
 # In-app updates: the Kotlin half of the installer, and permission to hand an APK to
 # Android's package installer.
 cp android/InstallerPlugin.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+# The scanner's flashlight, which needs CameraX at compile time (the scanner plugin brings
+# the same version at run time).
+cp android/TorchPlugin.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
+printf '\ndependencies {\n    implementation("androidx.camera:camera-core:1.5.1")\n}\n' >> src-tauri/gen/android/app/build.gradle.kts
 # Room for the keyboard under the edge-to-edge window (see the file's comment).
 grep -q 'class MainActivity : TauriActivity' src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/MainActivity.kt
 cp android/MainActivity.kt src-tauri/gen/android/app/src/main/java/dev/emerald/mobile/
@@ -50,6 +54,7 @@ grep -q REQUEST_INSTALL_PACKAGES "$manifest" ||
 grep -q 'cache-path' src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
 # Tauri finds the plugin and its arguments by name, so the release shrinker must keep them.
 printf '%s\n' '-keep class dev.emerald.mobile.InstallerPlugin { *; }' '-keep class dev.emerald.mobile.InstallArgs { *; }' \
+  '-keep class dev.emerald.mobile.TorchPlugin { *; }' '-keep class dev.emerald.mobile.TorchArgs { *; }' \
   >> src-tauri/gen/android/app/proguard-rules.pro
 # The QR scanner's ML Kit starts its parts by reflection, through their no-argument
 # constructors. R8 (full mode) drops those constructors, ML Kit then never starts and the

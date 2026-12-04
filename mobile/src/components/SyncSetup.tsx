@@ -5,6 +5,7 @@ import { api, canScan, cancelScan, errText, scanQr } from "../api";
 import { parsePairLink } from "../pairlink";
 import { Icon } from "../icons";
 import { useBack, useUI } from "../ui";
+import { Scanner } from "./Scanner";
 
 export type Credentials = { server: string; token: string | null };
 
@@ -78,6 +79,7 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
   };
   return (
     <div className="form">
+      {scanning && <Scanner />}
       {canScan && (
         <>
           <button className="primary wide" disabled={busy} onClick={scan}>
