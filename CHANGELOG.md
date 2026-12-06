@@ -16,6 +16,7 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- With several windows open, folders in the file list no longer flicker open and closed when you move or resize a window or it syncs: each window keeps its folders as you left them.
 - The Android app is in a closed test on Google Play. To join, email [hi@galitube.de](mailto:hi@galitube.de) with the Google account you use on your phone.
 - Android: **Undo** and **Redo** are now the first buttons in the bar above the keyboard, so a change you didn't mean can be taken back.
 - Android: the app icon on your home screen now looks like the one in the Play Store; the gem is no longer cut off at the edges.

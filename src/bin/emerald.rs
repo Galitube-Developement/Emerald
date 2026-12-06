@@ -557,7 +557,8 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         *on = !*on;
         r.mark_changed();
     }
-    let t = ui.ctx().animate_bool_responsive(r.id, *on);
+    // Animations are shared by all windows: keep each window's apart.
+    let t = ui.ctx().animate_bool_responsive(r.id.with(ui.ctx().viewport_id()), *on);
     let track = if *on { p.accent } else { p.raised };
     ui.painter().rect(rect, 10., track, egui::Stroke::new(if *on { 0.0_f32 } else { 1.5 }, p.outline), egui::StrokeKind::Inside);
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
@@ -2032,7 +2033,9 @@ impl Tree {
             // The open state lives in the session, so it survives a restart.
             let open = !closed.contains(&full);
             // A folder row: arrow, folder icon and name, so folders and notes look different.
-            let id = ui.make_persistent_id(("dir", &full));
+            // Per window: windows share open/close animations, and the same folder may be open
+            // in one window and closed in another.
+            let id = ui.make_persistent_id(("dir", &full, ui.ctx().viewport_id()));
             let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, open);
             state.set_open(open);
             let p = pal();
@@ -3211,7 +3214,7 @@ impl Notebook {
         for (folder, notes) in &by_folder {
             if notes.len() > 4 {
                 let title = format!("{} in {}", notes.len(), if folder.is_empty() { "the top level" } else { folder.trim_end_matches('/') });
-                egui::CollapsingHeader::new(egui::RichText::new(title).color(p.muted)).id_salt(("bl", *folder)).show(ui, |ui| {
+                egui::CollapsingHeader::new(egui::RichText::new(title).color(p.muted)).id_salt(("bl", *folder, ui.ctx().viewport_id())).show(ui, |ui| {
                     for n in notes {
                         row(ui, n);
                     }
