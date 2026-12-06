@@ -60,6 +60,7 @@ class EmeraldSync extends Server
             ['name' => 'location_id', 'label' => 'Pterodactyl location ID', 'type' => 'number', 'required' => true, 'description' => 'Where servers of this product are deployed. All its nodes must sit behind the Caddy below.'],
             ['name' => 'domain', 'label' => 'Base domain', 'type' => 'text', 'required' => true, 'placeholder' => 'sync.galitube.de', 'description' => 'Each server gets s-<service id>.<base domain>. Point *.<base domain> at the Caddy host.'],
             ['name' => 'port_range', 'label' => 'Port range', 'type' => 'text', 'required' => false, 'placeholder' => '25600-25699', 'description' => 'Only allocations in these ports are used, such as your 127.0.0.1 allocations. Separate several ranges with commas. Leave empty to use any free allocation of the location.'],
+            ['name' => 'upstream_host', 'label' => 'Upstream host for local allocations', 'type' => 'text', 'required' => false, 'placeholder' => '172.18.0.1', 'description' => 'Wings publishes 127.0.0.1 and 0.0.0.0 allocations on its Docker interface (docker.network.interface in config.yml). Caddy connects there. Leave empty for the Wings default, 172.18.0.1.'],
             ['name' => 'caddy_admin', 'label' => 'Caddy admin API URL', 'type' => 'text', 'required' => false, 'placeholder' => 'http://10.0.0.2:2019', 'description' => 'Reachable only from Paymenter (private network or firewall). Leave empty to hand out http://ip:port addresses, which is for testing only.'],
             ['name' => 'memory', 'label' => 'Memory (MiB)', 'type' => 'number', 'required' => true, 'default' => 256],
             ['name' => 'disk', 'label' => 'Disk (MiB)', 'type' => 'number', 'required' => true, 'default' => 2048],
@@ -192,7 +193,7 @@ class EmeraldSync extends Server
         }
 
         $allocation = $this->allocation($server['id']);
-        $upstream = (in_array($allocation['ip'], ['0.0.0.0', '::'], true) ? '127.0.0.1' : $allocation['ip']) . ':' . $allocation['port'];
+        $upstream = $this->upstreamHost($allocation['ip'], $settings['upstream_host'] ?? '') . ':' . $allocation['port'];
         $hostname = 's-' . $service->id . '.' . strtolower(trim($settings['domain'], ". \t"));
 
         if (!empty($settings['caddy_admin'])) {
@@ -324,6 +325,20 @@ class EmeraldSync extends Server
         }
 
         return $this->request('/api/application/nests/' . (int) $this->config('nest_id') . '/eggs/' . (int) $this->config('egg_id'));
+    }
+
+    /**
+     * Where Caddy reaches an allocation. Wings does not bind 127.0.0.1 or 0.0.0.0 allocations
+     * to those addresses but to its Docker interface, 172.18.0.1 unless configured otherwise.
+     */
+    private function upstreamHost(string $ip, ?string $override): string
+    {
+        if (!in_array($ip, ['127.0.0.1', '0.0.0.0', '::', '::1'], true)) {
+            return $ip;
+        }
+        $override = trim((string) $override);
+
+        return $override !== '' ? $override : '172.18.0.1';
     }
 
     /** "25600-25699, 25800" as Pterodactyl's deploy.port_range list. */

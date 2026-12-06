@@ -32,6 +32,8 @@ The egg runs `ghcr.io/galitube-developement/emerald-server`. Each release publis
 
 Create the allocations for these servers on `127.0.0.1`, or firewall their port range from the internet. Clients should only reach servers through Caddy, so traffic stays encrypted. If the node also has public allocations, set the product's **Port range** to the `127.0.0.1` ports, or new servers may get a public port.
 
+Wings publishes `127.0.0.1` allocations on its Docker interface (`docker.network.interface` in `/etc/pterodactyl/config.yml`, by default `172.18.0.1`), not on loopback. Caddy connects there. If you changed that interface, enter it as the product's **Upstream host**. Other containers on the node can reach that address too, so the server token is what protects each server.
+
 ### 2. Caddy on each node
 
 Every server gets its own HTTPS name, and Caddy gets certificates for those names on demand.
