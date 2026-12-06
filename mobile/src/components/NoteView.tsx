@@ -12,6 +12,7 @@ import { Editor } from "./Editor";
 export function NoteView() {
   const s = useStore();
   const ui = useUI();
+  // The text the editor opens with; while typing, the newest text lives in `latest`.
   const [text, setText] = useState("");
   const [loaded, setLoaded] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
@@ -20,13 +21,13 @@ export function NoteView() {
   const [scrolled, setScrolled] = useState(false);
   const dirty = useRef(false);
   const timer = useRef(0);
-  const latest = useRef({ path: null as string | null, text: "" });
-  latest.current = { path: loaded, text };
+  const latest = useRef<{ path: string | null; text: () => string }>({ path: null, text: () => "" });
 
   const save = async () => {
     clearTimeout(timer.current);
-    const { path, text } = latest.current;
+    const { path } = latest.current;
     if (!dirty.current || !path) return;
+    const text = latest.current.text();
     dirty.current = false;
     try {
       await api.write(path, text);
@@ -57,13 +58,14 @@ export function NoteView() {
       // so neither version is lost.
       if (dirty.current && latest.current.path === path) {
         const copy = path.replace(/\.md$/, `-conflict-${Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")}.md`);
-        await api.write(copy, latest.current.text).catch(() => undefined);
+        await api.write(copy, latest.current.text()).catch(() => undefined);
         dirty.current = false;
         void s.refresh();
       }
       const t = await api.read(path).catch((e) => (ui.error(e), ""));
       if (gone) return;
       dirty.current = false;
+      latest.current = { path, text: () => t };
       setText(t);
       setLoaded(path);
     })();
@@ -75,8 +77,10 @@ export function NoteView() {
   // Android's back button: back along the notes followed from here, then to the home screen.
   useBack(!!s.open && !s.overlay, () => (s.canBack ? s.back() : void s.closeNote()));
 
-  const change = (t: string) => {
-    setText(t);
+  // No state change while typing: the editor holds the text, so the note view doesn't
+  // render again on every keystroke.
+  const change = (t: () => string) => {
+    latest.current = { path: loaded, text: t };
     dirty.current = true;
     clearTimeout(timer.current);
     timer.current = window.setTimeout(save, 1000);

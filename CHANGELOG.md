@@ -16,6 +16,8 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- Android: more kinds of lists. The **List** button above the keyboard now offers bullets (•), dashes (–), arrows (›) and numbered lists (1. 2. 3.). Pick the same kind again to turn the list off. Numbered lists count on by themselves when you press Enter.
+- Android: typing in long notes and moving the cursor is smoother: the editor no longer redraws the whole note on every cursor move or copies the whole note on every keystroke, and the graph stops redrawing once it has settled.
 - The Android app is in a closed test on Google Play. To join, email [hi@galitube.de](mailto:hi@galitube.de) with the Google account you use on your phone.
 - Android: **Undo** and **Redo** are now the first buttons in the bar above the keyboard, so a change you didn't mean can be taken back.
 - Android: the app icon on your home screen now looks like the one in the Play Store; the gem is no longer cut off at the edges.

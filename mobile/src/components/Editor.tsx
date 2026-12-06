@@ -10,6 +10,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, fuzzy, leaf, stem } from "../api";
 import { haptic } from "../haptics";
 import { Icon, type IconName } from "../icons";
+import { LIST_STYLES, applyListStyle, listStyleOf, type ListStyle } from "../lists";
 import { livePreview, type LiveHandlers } from "../livepreview";
 import { useStore } from "../store";
 
@@ -40,21 +41,41 @@ function linkAt(line: string, col: number): string | null {
 export function cycleTask(line: string): string {
   if (/^\s*([-*+]|\d+[.)]) \[ \] /.test(line)) return line.replace("[ ]", "[x]");
   if (/^\s*([-*+]|\d+[.)]) \[[xX]\] /.test(line)) return line.replace(/\[[xX]\]/, "[ ]");
-  if (/^\s*[-*+] /.test(line)) return line.replace(/^(\s*)[-*+] /, "$1- [ ] ");
+  if (/^\s*([-*+]|\d+[.)]) /.test(line)) return line.replace(/^(\s*(?:[-*+]|\d+[.)])) /, "$1 [ ] ");
   return line.replace(/^(\s*)/, "$1- [ ] ");
 }
 
-export function Editor({ path, text, onChange, mono }: { path: string; text: string; onChange: (t: string) => void; mono: boolean }) {
+/**
+ * `onChange` gets the new text as a function: turning a long note into one string on every
+ * keystroke is slow on phones, so it's done only when the note is saved.
+ */
+export function Editor({ path, text, onChange, mono }: { path: string; text: string; onChange: (text: () => string) => void; mono: boolean }) {
   const s = useStore();
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const [focused, setFocused] = useState(false);
   const [caret, setCaret] = useState<{ line: string; col: number; pos: number }>({ line: "", col: 0, pos: 0 });
   const [tip, setTip] = useState<string | null>(null);
+  // The List button's row of styles is showing.
+  const [listPicker, setListPicker] = useState(false);
   // How many steps Undo and Redo can go, to grey out their buttons.
   const [depth, setDepth] = useState({ undo: 0, redo: 0 });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+
+  // Lower-case names a [[link]] can use for each note, so live preview can dim links to
+  // missing notes without searching every note for every link on every redraw.
+  const names = useMemo(() => {
+    const out = new Set<string>();
+    for (const n of s.notes) {
+      const st = stem(n).toLowerCase();
+      out.add(st);
+      out.add(leaf(n).toLowerCase());
+      const parts = st.split("/");
+      for (let i = 1; i < parts.length; i++) out.add(parts.slice(i).join("/"));
+    }
+    return out;
+  }, [s.notes]);
 
   // What a tap on a link, tag or checkbox does; read at tap time so it sees fresh state.
   const handlers = useRef<LiveHandlers>(null!);
@@ -71,7 +92,7 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
     },
     exists: (t) => {
       const name = t.split("#")[0].trim().toLowerCase().replace(/\.md$/, "");
-      return !name || s.notes.some((n) => stem(n).toLowerCase() === name || leaf(n).toLowerCase() === name || stem(n).toLowerCase().endsWith("/" + name));
+      return !name || names.has(name);
     },
   };
 
@@ -89,7 +110,10 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
           EditorView.contentAttributes.of({ spellcheck: "true", autocapitalize: "sentences", autocorrect: "on", "aria-label": "Note text" }),
           livePreview(handlers),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged) onChangeRef.current(u.state.doc.toString());
+            if (u.docChanged) {
+              const doc = u.state.doc;
+              onChangeRef.current(() => doc.toString());
+            }
             if (u.transactions.length) setDepth({ undo: undoDepth(u.state), redo: redoDepth(u.state) });
             if (u.focusChanged) setFocused(u.view.hasFocus);
             if (u.docChanged || u.selectionSet) {
@@ -97,6 +121,7 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
               const line = u.state.doc.lineAt(head);
               setCaret({ line: line.text, col: head - line.from, pos: head });
             }
+            if (u.focusChanged && !u.view.hasFocus) setListPicker(false);
           }),
         ],
       }),
@@ -200,7 +225,25 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
       if (!m) return "# " + l;
       return m[1].length >= 3 ? l.slice(m[0].length) : "#" + l;
     });
-  const bullet = () => lines((l) => (/^\s*[-*+] (?!\[)/.test(l) ? l.replace(/^(\s*)[-*+] /, "$1") : l.replace(/^(\s*)/, "$1- ")));
+  /** Give the selected lines a list style, or take it away if they have it already. */
+  const listStyle = (style: ListStyle) =>
+    run((v) => {
+      const { from, to } = v.state.selection.main;
+      const a = v.state.doc.lineAt(from);
+      const b = v.state.doc.lineAt(to);
+      const old: string[] = [];
+      for (let n = a.number; n <= b.number; n++) old.push(v.state.doc.line(n).text);
+      const before = a.number > 1 ? v.state.doc.line(a.number - 1).text : "";
+      const next = applyListStyle(old, style, before);
+      const changes = [];
+      for (let i = 0; i < old.length; i++) {
+        const l = v.state.doc.line(a.number + i);
+        if (next[i] !== old[i]) changes.push({ from: l.from, to: l.to, insert: next[i] });
+      }
+      const cs = v.state.changes(changes);
+      v.dispatch({ changes: cs, selection: { anchor: cs.mapPos(b.to, 1) } });
+    });
+  const current = listStyleOf(caret.line);
   const insert = (t: string) =>
     run((v) => v.dispatch(v.state.replaceSelection(t)));
 
@@ -210,7 +253,7 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
     ["bold", "Bold", () => wrap("**")],
     ["italic", "Italic", () => wrap("*")],
     ["heading", "Heading", heading],
-    ["bullets", "List", bullet],
+    ["bullets", "List", () => setListPicker((p) => !p)],
     ["task", "Checkbox", () => lines(cycleTask)],
     ["link", "Link a note", () => insert("[[")],
     ["tag", "Tag", () => insert("#")],
@@ -270,6 +313,27 @@ export function Editor({ path, text, onChange, mono }: { path: string; text: str
                 <span>Open {leaf(here)}</span>
                 <Icon name="fwd" size={16} />
               </button>
+            </div>
+          )}
+          {listPicker && (
+            <div className="suggestions list-styles" role="group" aria-label="List style">
+              {LIST_STYLES.map(({ style, label, sample }) => (
+                <button
+                  key={style}
+                  className={current === style ? "on" : ""}
+                  aria-pressed={current === style}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    listStyle(style);
+                    setListPicker(false);
+                  }}
+                >
+                  <span className="list-sample" aria-hidden>
+                    {sample}
+                  </span>
+                  <span>{label}</span>
+                </button>
+              ))}
             </div>
           )}
           {tip && <div className="tool-tip">{tip}</div>}

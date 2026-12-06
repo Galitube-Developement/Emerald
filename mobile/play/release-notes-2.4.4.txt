@@ -1,0 +1,10 @@
+<de-DE>
+• Neue Listenarten: Tippe über der Tastatur auf „Liste“ und wähle Punkte (•), Striche (–), Pfeile (›) oder eine nummerierte Liste (1. 2. 3.). Nummern zählen bei Enter automatisch weiter.
+• Flüssigeres Schreiben: Tippen und Cursor-Bewegungen in langen Notizen ruckeln weniger, und die Graph-Ansicht spart Akku, sobald sie stillsteht.
+Danke für euer Feedback!
+</de-DE>
+<en-US>
+• New kinds of lists: tap List above the keyboard and pick bullets (•), dashes (–), arrows (›) or a numbered list (1. 2. 3.). Numbers count on by themselves when you press Enter.
+• Smoother writing: typing and moving the cursor in long notes lags less, and the graph view saves battery once it stops moving.
+Thanks for your feedback!
+</en-US>

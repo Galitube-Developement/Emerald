@@ -1815,6 +1815,34 @@ mark {
   flex: 1;
   text-align: left;
 }
+/* The List button's styles: a row of chips above the formatting bar. */
+.suggestions.list-styles {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 8px 10px;
+}
+.suggestions.list-styles button {
+  width: auto;
+  flex: none;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--shape-s, 8px);
+  box-shadow: inset 0 0 0 1px var(--md-outline);
+  font-weight: 500;
+}
+.suggestions.list-styles button.on {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  box-shadow: none;
+}
+.list-sample {
+  color: var(--md-primary);
+  font-weight: 700;
+  min-width: 1.1em;
+  text-align: center;
+}
 
 /* ------------------------------------------------------------- live preview editor */
 .cm-host {
@@ -1935,6 +1963,10 @@ mark {
   color: var(--md-primary);
   display: inline-block;
   width: 1.1em;
+  font-weight: 700;
+}
+.cm-listnum {
+  color: var(--md-primary);
   font-weight: 700;
 }
 /* "- [ ] " becomes a checkbox on the same line as its text. */

@@ -157,9 +157,18 @@ export function Graph() {
       }
     };
 
+    // Draw only while the layout settles or something on screen changed: a graph that
+    // sits still costs nothing.
+    let drawn = "";
     const loop = () => {
-      if (ticks < 300) step();
-      draw();
+      const moving = ticks < 300;
+      if (moving) step();
+      const { x, y, k } = view.current;
+      const now = `${x},${y},${k},${pickedRef.current},${c.width},${c.height}`;
+      if (moving || now !== drawn) {
+        draw();
+        drawn = now;
+      }
       frame = requestAnimationFrame(loop);
     };
     loop();

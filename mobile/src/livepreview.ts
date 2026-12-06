@@ -5,6 +5,7 @@
 import { type Range } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
+import { bulletGlyph } from "./lists";
 
 export interface LiveHandlers {
   /** A [[wikilink]] target was tapped. */
@@ -38,17 +39,23 @@ class Checkbox extends WidgetType {
   }
 }
 
+/** A bullet: `-` draws a dot, `*` a dash and `+` an arrow (see lists.ts). */
 class Bullet extends WidgetType {
-  eq() {
-    return true;
+  constructor(readonly glyph: string) {
+    super();
+  }
+  eq(o: Bullet) {
+    return o.glyph === this.glyph;
   }
   toDOM() {
     const s = document.createElement("span");
     s.className = "cm-bullet";
-    s.textContent = "•";
+    s.textContent = this.glyph;
     return s;
   }
 }
+const BULLETS = new Map(["-", "*", "+"].map((m) => [m, Decoration.replace({ widget: new Bullet(bulletGlyph(m)) })]));
+const NUMBER = Decoration.mark({ class: "cm-listnum" });
 
 class Rule extends WidgetType {
   eq() {
@@ -189,7 +196,9 @@ function build(view: EditorView, h: LiveHandlers): DecorationSet {
               lineClass(n.from, checked ? "cm-task cm-done" : "cm-task");
               if (!cursorIn(n.from, end - 1)) out.push(Decoration.replace({ widget: new Checkbox(checked) }).range(n.from, end));
             } else if (item?.parent?.name === "BulletList" && !isActive(n.from)) {
-              out.push(Decoration.replace({ widget: new Bullet() }).range(n.from, n.to));
+              out.push(BULLETS.get(doc.sliceString(n.from, n.to))!.range(n.from, n.to));
+            } else if (item?.parent?.name === "OrderedList") {
+              out.push(NUMBER.range(n.from, n.to));
             }
             return;
           }
@@ -247,18 +256,41 @@ function toggleTaskAt(view: EditorView, pos: number) {
   view.dispatch({ changes: { from: at, to: at + 1, insert: m[2] === " " ? "x" : " " } });
 }
 
+/**
+ * What the decorations depend on besides the text: the lines showing their Markdown and,
+ * on those lines, whether a cursor touches a task box. Moving the cursor along a line
+ * leaves it unchanged, so typing and caret moves don't redraw the whole view.
+ */
+function selectionKey(view: EditorView): string {
+  if (!view.hasFocus) return "";
+  const doc = view.state.doc;
+  return view.state.selection.ranges
+    .map((r) => {
+      const a = doc.lineAt(r.from);
+      const b = doc.lineAt(r.to);
+      // A task box ends within the first few columns after the indent.
+      const box = /^\s*(?:[-*+]|\d+[.)]) \[/.test(a.text) ? Math.min(r.from - a.from, a.text.length - a.text.trimStart().length + 8) : -1;
+      return `${a.number}-${b.number}:${box}`;
+    })
+    .join(",");
+}
+
 /** Live preview with tappable links, tags and checkboxes. `handlers` is read at tap time. */
 export function livePreview(handlers: { current: LiveHandlers }) {
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      key: string;
       constructor(view: EditorView) {
         this.decorations = build(view, handlers.current);
+        this.key = selectionKey(view);
       }
       update(u: ViewUpdate) {
-        if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
+        const key = u.selectionSet || u.focusChanged ? selectionKey(u.view) : this.key;
+        if (u.docChanged || u.viewportChanged || key !== this.key || syntaxTree(u.startState) !== syntaxTree(u.state)) {
           this.decorations = build(u.view, handlers.current);
         }
+        this.key = key;
       }
     },
     { decorations: (v) => v.decorations },
