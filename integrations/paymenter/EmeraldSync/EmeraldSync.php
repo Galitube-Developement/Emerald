@@ -40,6 +40,7 @@ class EmeraldSync extends Server
             ['name' => 'api_key', 'label' => 'Pterodactyl application API key', 'type' => 'text', 'required' => true, 'encrypted' => true],
             ['name' => 'egg_id', 'label' => 'Emerald egg ID', 'type' => 'number', 'required' => true, 'description' => 'The ID of the imported "Emerald Sync Server" egg.'],
             ['name' => 'nest_id', 'label' => 'Nest ID of that egg', 'type' => 'number', 'required' => false, 'description' => 'Needed for Pterodactyl 1.x only. Pterodactyl 2 finds the egg by its ID.'],
+            ['name' => 'client_api_key', 'label' => 'Client API key of a panel admin (optional)', 'type' => 'text', 'required' => false, 'encrypted' => true, 'description' => 'Starts a server again after it is unsuspended. The application API cannot start servers. Create it under Account › API Credentials of a root admin.'],
         ];
     }
 
@@ -255,8 +256,28 @@ class EmeraldSync extends Server
     {
         $server = $this->findServer($service, true);
         $this->request('/api/application/servers/' . $server['id'] . '/unsuspend', 'post');
+        $this->startServer($server['identifier']);
 
         return true;
+    }
+
+    /** Power on through the client API, if a client key is set. Unsuspending succeeds either way. */
+    private function startServer(string $identifier): void
+    {
+        if (!$this->config('client_api_key')) {
+            return;
+        }
+        $url = rtrim($this->config('host'), '/') . '/api/client/servers/' . rawurlencode($identifier) . '/power';
+        // Wings may still be applying the unsuspend, so try a few times.
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            $response = Http::withToken($this->config('client_api_key'))->acceptJson()->timeout(15)->withoutRedirecting()
+                ->post($url, ['signal' => 'start']);
+            if ($response->successful()) {
+                return;
+            }
+            sleep(2);
+        }
+        report(new Exception('Emerald Sync: could not start server ' . $identifier . ': HTTP ' . $response->status()));
     }
 
     public function terminateServer(Service $service, $settings, $properties)

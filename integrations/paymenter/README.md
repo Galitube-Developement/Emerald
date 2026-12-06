@@ -69,6 +69,7 @@ If nginx or another web server already holds ports 80 and 443 on the node, let n
    - the panel URL
    - an application API key with read and write access to servers, users, nests, nodes, locations and allocations
    - the egg ID, and on Pterodactyl 1.x the nest ID
+   - optionally, a client API key of a root admin (**Account › API Credentials**). With it, a server starts again by itself after it is unsuspended. The application API can't start servers.
    
    Then use **Test**.
 3. Create a category with the slug `emerald-sync`. The app's *Rent a server…* button opens `https://shop.galitube.de/products/emerald-sync`. Add one product per plan, set its server to *Emerald Sync*, and fill in:
