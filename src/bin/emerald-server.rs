@@ -45,6 +45,31 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(a.listen).await?;
     // Hosting panels such as Pterodactyl wait for this line to mark the server as running.
     println!("Emerald server listening on {}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    println!("Emerald server stopped");
     Ok(())
+}
+
+/// Ctrl+C or SIGTERM. In a container the server is PID 1, which ignores both unless it
+/// handles them, so hosting panels such as Pterodactyl could only kill it.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    println!("Emerald server stopping");
 }
