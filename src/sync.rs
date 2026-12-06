@@ -380,8 +380,69 @@ pub fn test(server: &str, token: &str, vault: Option<&str>) -> Result<String> {
     })
 }
 
+/// What an `emerald://` link asks for. Shops and hosting panels hand these out, for example
+/// `emerald://pair?server=https://s-12.sync.example.org&code=K7QM-9XAT&vault=Notes`, as a
+/// button or a QR code. Emerald only fills in Settings › Sync with them; the user still
+/// confirms before anything connects.
+#[derive(Debug, PartialEq)]
+pub struct Link {
+    /// The server, checked like a typed address: HTTPS, or plain HTTP on this computer or the
+    /// home network.
+    pub server: String,
+    /// A one-time pairing code (`emerald://pair`). `emerald://connect` links carry none.
+    pub code: Option<String>,
+    pub vault: Option<String>,
+}
+/// Read an `emerald://pair?…` or `emerald://connect?…` link. Links never carry the token.
+pub fn parse_link(link: &str) -> Result<Link> {
+    let url = reqwest::Url::parse(link.trim())?;
+    ensure!(url.scheme() == "emerald", "Not an emerald:// link");
+    let action = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    ensure!(action == "pair" || action == "connect", "Emerald does not know the link action \"{action}\"");
+    let (mut server, mut code, mut vault) = (None, None, None);
+    for (k, v) in url.query_pairs() {
+        let v = v.trim().to_owned();
+        match &*k {
+            "server" => server = Some(v),
+            "code" => code = Some(v),
+            "vault" => vault = Some(v).filter(|v| !v.is_empty()),
+            "token" => anyhow::bail!("Links must not carry the server token. Ask for a pairing link instead."),
+            _ => {}
+        }
+    }
+    let server = server.filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("The link names no server"))?;
+    server_url(&server)?;
+    if let Some(v) = &vault {
+        vault_name(v)?;
+    }
+    let code = if action == "pair" {
+        let c = code.ok_or_else(|| anyhow!("The pairing link carries no code"))?;
+        ensure!(crate::normalize_pair_code(&c).len() == 8, "The pairing code in the link is not valid");
+        Some(c)
+    } else {
+        None
+    };
+    Ok(Link { server: normalize_server(&server), code, vault })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn links_fill_in_a_server_but_never_a_token() {
+        let l = parse_link("emerald://pair?server=https%3A%2F%2Fs-12.sync.example.org&code=K7QM-9XAT&vault=My%20Notes").unwrap();
+        assert_eq!(l, Link { server: "https://s-12.sync.example.org".into(), code: Some("K7QM-9XAT".into()), vault: Some("My Notes".into()) });
+        let l = parse_link("emerald://connect?server=notes.example.org").unwrap();
+        assert_eq!((l.server.as_str(), l.code), ("https://notes.example.org", None));
+        assert!(parse_link("emerald://pair?server=127.0.0.1:7878&code=k7qm9xat").is_ok());
+        // Remote servers need HTTPS.
+        assert!(parse_link("emerald://pair?server=http://8.8.8.8:7878&code=K7QM-9XAT").is_err());
+        assert!(parse_link("emerald://pair?server=https://a.example.org").is_err());
+        assert!(parse_link("emerald://pair?server=https://a.example.org&code=SHORT").is_err());
+        assert!(parse_link("emerald://connect?server=https://a.example.org&token=abc").is_err());
+        assert!(parse_link("emerald://delete?server=https://a.example.org").is_err());
+        assert!(parse_link("https://a.example.org").is_err());
+        assert!(parse_link("emerald://connect?server=https://a.example.org&vault=..").is_err());
+    }
     use super::*;
     #[test]
     fn typed_addresses_get_a_scheme() {
@@ -401,6 +462,8 @@ mod tests {
         let server = tempfile::tempdir().unwrap();
         let url = serve(server.path(), &token);
         let c = Connection { server: url.clone(), token: token.clone(), vault: None };
+        // Hosting panels check that the server is up without the token.
+        assert_eq!(reqwest::blocking::get(format!("{url}/health")).unwrap().text().unwrap(), "ok");
         let code = issue_pair(&c).unwrap();
         assert_eq!(code.len(), 9);
         assert!(pair(&url, "WRONG-CODE").is_err());

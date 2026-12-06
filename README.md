@@ -16,6 +16,8 @@ No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust)](https://www.rust-lang.org)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)
 
+<a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
+
 [**⬇ Download**](#download) · [Tour](#tour) · [Features](#features) · [Shortcuts](#shortcuts) · [Self-host sync](#self-host) · [Build from source](#build)
 
 </div>
@@ -175,6 +177,23 @@ Create notes using paths such as `Projects/Ideas`. Save with Ctrl+S or Cmd+S. Pr
 
 <a id="self-host"></a>
 
+## 💚 Hosted sync (optional)
+
+Don't want to run a server? Under **Settings › Hosted Sync**, **Rent a server…** opens the shop at [shop.galitube.de](https://shop.galitube.de). After checkout you get your own Emerald server with an HTTPS address and backups, and the shop's **Connect a device** button sets up each computer and phone for you. Renting pays for Emerald's development. Every feature stays free, and hosting your own server, described below, costs nothing.
+
+Shop operators: the Paymenter extension, the Pterodactyl egg and the Caddy setup are in [integrations/paymenter](integrations/paymenter/README.md).
+
+### Links that connect a server
+
+Shops, hosting panels and scripts can hand out links (or QR codes of them) that fill in **Settings › Sync**:
+
+| Link | What it does |
+|---|---|
+| `emerald://pair?server=<url>&code=<pairing code>[&vault=<name>]` | Fills in the server and a one-time pairing code (from `POST /pair` or `emerald-server --pair`). The user presses **Pair**, then **Connect**. |
+| `emerald://connect?server=<url>[&vault=<name>]` | Fills in only the address; the user enters the token. |
+
+URL-encode the values. The server must use HTTPS, except on this computer or the home network. Links never carry the token, and Emerald refuses links that try. A link never connects by itself. The desktop installers register `emerald://` on Windows and Linux (Flatpak and `.deb`). On macOS, enter the address and code in Settings › Sync for now.
+
 ## 🌐 Host your own sync server
 
 > Keep every device in sync without handing your notes to anyone. The server stores them as ordinary files in a folder you pick.
@@ -196,7 +215,7 @@ $env:EMERALD_TOKEN = Read-Host -MaskInput "Server token"
 & "$env:ProgramFiles\Emerald Server\emerald-server.exe" --folder "D:\EmeraldVault"
 ```
 
-Both commands start a foreground process on 127.0.0.1:7878. On macOS, open the server DMG and run its PKG first. For remote clients, configure an HTTPS reverse proxy on the server. For example, with Caddy and a DNS name pointing to the machine:
+Both commands start a foreground process on 127.0.0.1:7878. With Docker, use the `ghcr.io/galitube-developement/emerald-server` image instead (see [SERVER_SETUP.md](SERVER_SETUP.md#run-with-docker)). `GET /health` answers `ok` without a token, for monitoring. On macOS, open the server DMG and run its PKG first. For remote clients, configure an HTTPS reverse proxy on the server. For example, with Caddy and a DNS name pointing to the machine:
 
 ```caddy
 notes.example.org {

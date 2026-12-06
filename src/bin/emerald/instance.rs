@@ -15,6 +15,8 @@ pub enum Request {
     /// Open a window: on this vault, or (without one) bring Emerald to the front. The
     /// connection, when another start asked, gets "ok" once the request is accepted.
     Open(Option<PathBuf>, Option<TcpStream>),
+    /// Fill in Settings › Sync from an emerald:// link, in a window (opening one if needed).
+    Link(String, Option<TcpStream>),
     /// Sync every vault now.
     Sync,
     /// Leave background sync (the tray icon's "Quit").
@@ -24,7 +26,7 @@ pub enum Request {
 impl Request {
     /// Tell the start that asked that it can exit: this process takes care of it.
     pub fn accept(&mut self) {
-        if let Request::Open(_, Some(s)) = self {
+        if let Request::Open(_, Some(s)) | Request::Link(_, Some(s)) = self {
             let _ = s.write_all(b"ok");
         }
     }
@@ -81,15 +83,19 @@ impl Instance {
 
 /// Become the instance, or hand `open` to the one that runs and return `None`. A start
 /// for background sync only (`background`) never hands anything over: it just isn't needed.
-pub fn claim(open: Option<&Path>, background: bool) -> Option<Instance> {
+/// `link` is an emerald:// link to hand over instead of `open`.
+pub fn claim(open: Option<&Path>, background: bool, link: Option<&str>) -> Option<Instance> {
     if let Some(h) = read_handle().filter(alive) {
         if background {
             return None;
         }
-        let path = open.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let request = match link {
+            Some(l) => format!("link {l}"),
+            None => format!("open {}", open.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()),
+        };
         // "ok": it opens the window. Closed without an answer: it was a background process
         // that can't open windows (macOS), and it has finished and exited, so carry on here.
-        if ask(&h, &format!("open {path}"), HANDOVER_WAIT).as_deref() == Some("ok") {
+        if ask(&h, &request, HANDOVER_WAIT).as_deref() == Some("ok") {
             return None;
         }
     }
@@ -127,6 +133,7 @@ fn serve(listener: TcpListener, key: String, tx: mpsc::Sender<Request>, wake: Ar
                 continue;
             }
             "open" => Request::Open((!arg.is_empty()).then(|| PathBuf::from(arg)), Some(s)),
+            "link" if !arg.is_empty() => Request::Link(arg.to_owned(), Some(s)),
             "sync" => Request::Sync,
             _ => continue,
         };

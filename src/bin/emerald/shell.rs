@@ -199,10 +199,14 @@ pub fn run(inst: &Instance, opens: Vec<Option<PathBuf>>, first: Option<(bool, bo
             *CTX.lock().unwrap() = Some(cc.egui_ctx.clone());
             let mut opens = opens.into_iter().map(|p| p.unwrap_or_else(startup_vault));
             let mut nb = Notebook::new(opens.next().unwrap_or_else(startup_vault))?;
+            let link = PENDING_LINK.lock().unwrap().take();
             if let Some((first_run, verbose)) = first {
                 nb.show_log = verbose;
                 let flag = nb.vault.root.join(".emerald-tour");
-                if first_run {
+                if link.is_some() {
+                    // Someone clicked a connect link: show what it asks for instead of the tour.
+                    let _ = fs::write(flag, "");
+                } else if first_run {
                     // Offer to import a folder or download a server vault before the tour.
                     nb.welcome = true;
                     let _ = fs::write(flag, "");
@@ -210,6 +214,9 @@ pub fn run(inst: &Instance, opens: Vec<Option<PathBuf>>, first: Option<(bool, bo
                     nb.tour = Some(0);
                     let _ = fs::write(flag, "");
                 }
+            }
+            if let Some(l) = link {
+                nb.open_link(&l);
             }
             Ok(Box::new(Shell { wins: vec![Win::new(ViewportId::ROOT, nb)], next: 0, rx, pending: opens.collect(), focused: ViewportId::ROOT, root_title: String::new(), geometry: saved_geometry(), moved: None }))
         }),
@@ -300,6 +307,14 @@ impl eframe::App for Shell {
             r.accept();
             match r {
                 Request::Open(p, _) => opens.push(p),
+                Request::Link(l, _) => {
+                    let id = self.wins.iter().find(|w| w.id == self.focused).map_or(ViewportId::ROOT, |w| w.id);
+                    if let Some(w) = self.wins.iter().find(|w| w.id == id) {
+                        w.nb.lock().unwrap().open_link(&l);
+                    }
+                    self.focus(ctx, id);
+                    ctx.request_repaint_of(id);
+                }
                 Request::Sync => {
                     for w in &self.wins {
                         let mut nb = w.nb.lock().unwrap();

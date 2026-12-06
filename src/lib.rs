@@ -440,8 +440,14 @@ async fn pair_redeem(State(v): State<Vault>, Json(r): Json<Redeem>) -> Result<Js
         Err((StatusCode::FORBIDDEN, "That pairing code is wrong, used or expired".into()))
     }
 }
+/// `GET /health`: answers 200 without a token, so hosting panels and monitors can tell that
+/// the server is up. It says nothing about the notes.
+async fn health() -> &'static str {
+    "ok"
+}
 pub fn api() -> Router<Vault> {
     Router::new()
+        .route("/health", get(health))
         .route("/pair", axum::routing::post(pair_issue))
         .route("/pair/redeem", axum::routing::post(pair_redeem))
         .route("/files", get(list))

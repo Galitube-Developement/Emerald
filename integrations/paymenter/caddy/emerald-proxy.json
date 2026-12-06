@@ -1,0 +1,27 @@
+{
+  "admin": {
+    "listen": "10.0.0.2:2019",
+    "origins": ["10.0.0.2:2019"]
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "emerald": {
+          "listen": [":443"],
+          "routes": []
+        }
+      }
+    },
+    "tls": {
+      "automation": {
+        "policies": [{ "on_demand": true }],
+        "on_demand": {
+          "permission": {
+            "module": "http",
+            "endpoint": "https://shop.galitube.de/emerald-sync-ask"
+          }
+        }
+      }
+    }
+  }
+}

@@ -188,6 +188,13 @@ pub fn run(inst: &Instance) -> Option<Vec<Option<PathBuf>>> {
                 let Request::Open(p, _) = r else { unreachable!() };
                 break Some(vec![p]);
             }
+            Ok(mut r @ Request::Link(..)) => {
+                r.accept();
+                let Request::Link(l, _) = r else { unreachable!() };
+                // The window that opens picks the link up.
+                *PENDING_LINK.lock().unwrap() = Some(l);
+                break Some(vec![None]);
+            }
             Ok(Request::Sync) => w.sync_now(),
             Ok(Request::Quit) | Err(_) => break None,
         }

@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Emerald
-Exec=emerald
+Exec=emerald %u
+MimeType=x-scheme-handler/emerald;
 Categories=Office;TextEditor;
 Terminal=false
 Icon=dev.emerald.Vault

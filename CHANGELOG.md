@@ -38,6 +38,10 @@ with notes from `## Unreleased`.
 - On Windows the Emerald icon stays in the notification area for as long as Emerald runs, not only during background sync. Its **Quit Emerald** closes every window.
 - The sidebar tabs (Files, Search, Tags, Bookmarks) and the side panel tabs fill their row and shorten to fit a narrow panel instead of wrapping onto a second line.
 - Emerald remembers its window size, position and whether it was maximized, after closing, restarting or updating.
+- **Settings › Hosted Sync**: rent a ready-made sync server from the Emerald shop if you'd rather not run one. It is optional, and every feature stays free.
+- Clicking an `emerald://pair` link (the shop's **Open in Emerald**, or a pairing link from another device) opens Emerald with the server and code filled in. You still press Pair and Connect.
+- The server logs a line when it starts listening, and answers `GET /health` without a token, for monitoring.
+- The server is available as a Docker image, `ghcr.io/galitube-developement/emerald-server`.
 
 ## 2.3.2
 

@@ -1,0 +1,43 @@
+{
+    "_comment": "Pterodactyl egg for the Emerald sync server. Import it under Admin > Nests > Import Egg.",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-06T00:00:00+00:00",
+    "name": "Emerald Sync Server",
+    "author": "contact@galitube.de",
+    "description": "Emerald sync server: keeps Markdown vaults the same on every computer and phone. The token is set by the shop when the server is created.",
+    "features": null,
+    "docker_images": {
+        "Stable": "ghcr.io/galitube-developement/emerald-server:latest",
+        "Nightly": "ghcr.io/galitube-developement/emerald-server:nightly"
+    },
+    "file_denylist": [],
+    "startup": "emerald-server --folder /home/container/vault --listen 0.0.0.0:{{SERVER_PORT}}",
+    "config": {
+        "files": "{}",
+        "startup": "{\r\n    \"done\": \"Emerald server listening on\"\r\n}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# The image already holds the server; only the vault folder is needed.\nmkdir -p /mnt/server/vault\necho \"Emerald vault folder ready.\"",
+            "container": "debian:bookworm-slim",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Server token",
+            "description": "The secret every Emerald client sends. Set by the shop; at least 32 characters. Changing it disconnects every device until it pairs again.",
+            "env_variable": "EMERALD_TOKEN",
+            "default_value": "",
+            "user_viewable": false,
+            "user_editable": false,
+            "rules": "required|string|min:32|max:256",
+            "field_type": "text"
+        }
+    ]
+}
