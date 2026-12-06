@@ -194,3 +194,36 @@ jobs:
             while read -r tag; do
               gh release delete "$tag" --cleanup-tag --yes --repo "$GITHUB_REPOSITORY"
             done
+
+  # The server as a container image, for the Pterodactyl egg (packaging/pterodactyl) and for
+  # Docker users: ghcr.io/<owner>/emerald-server:<version>, plus latest, beta or nightly.
+  image:
+    if: needs.version.outputs.release == 'true'
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: emerald-ubuntu-22.04
+          path: installers
+      - name: Build and push the server image
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp installers/emerald-server-amd64.deb Emerald-Server_Linux_x64.deb
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/emerald-server"
+          case "$VERSION" in
+            *-nightly.*) channel=nightly ;;
+            *-beta.*) channel=beta ;;
+            *-*) channel=prerelease ;;
+            *) channel=latest ;;
+          esac
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -f packaging/pterodactyl/Dockerfile -t "$image:$VERSION" -t "$image:$channel" .
+          docker push "$image:$VERSION"
+          docker push "$image:$channel"

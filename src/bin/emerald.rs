@@ -25,6 +25,10 @@ const UPDATE_CHECK: Duration = Duration::from_secs(12 * 60 * 60);
 const ERROR_SYNC: Duration = Duration::from_secs(30);
 /// Wait for files that other programs write into the vault to settle before syncing them.
 const SETTLE: Duration = Duration::from_secs(1);
+/// The shop page for a rented sync server (Settings › Hosted Sync).
+const HOSTED_URL: &str = "https://shop.galitube.de/products/emerald-sync?ref=emerald-app";
+/// How to run a sync server yourself.
+const SELF_HOST_URL: &str = "https://github.com/Galitube-Developement/Emerald/blob/main/SERVER_SETUP.md";
 
 #[derive(Parser)]
 #[command(version)]
@@ -34,6 +38,9 @@ struct Args {
     /// Open the log pane at start
     #[arg(long)]
     verbose: bool,
+    /// An emerald://pair or emerald://connect link, as a shop or another device hands out.
+    /// It fills in Settings › Sync; nothing connects until you confirm.
+    link: Option<String>,
 }
 
 /// The vault made on first launch: Documents/Emerald.
@@ -55,6 +62,7 @@ const VSYNC: bool = !cfg!(target_os = "linux");
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
     let verbose = args.verbose;
+    let link = args.link;
     let first_run = args.vault.is_none() && prefs_file().is_some_and(|p| !p.exists());
     let path = args.vault.unwrap_or_else(startup_vault);
     // On Linux the app ID (Wayland app_id, X11 WM_CLASS) must match the installed
@@ -91,7 +99,11 @@ fn main() -> eframe::Result<()> {
             let mut app = Notebook::new(path)?;
             app.show_log = verbose;
             let flag = app.vault.root.join(".emerald-tour");
-            if first_run {
+            if let Some(link) = link {
+                // Someone clicked a connect link: show what it asks for instead of the tour.
+                let _ = fs::write(flag, "");
+                app.open_link(&link);
+            } else if first_run {
                 // Offer to import a folder or download a server vault before the tour.
                 app.welcome = true;
                 let _ = fs::write(flag, "");
@@ -275,6 +287,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "update" => ico!("update"),
         "note" => ico!("note"),
         "cmd" => ico!("cmd"),
+        "heart" => ico!("heart"),
         _ => ico!("panel"),
     }
 }
@@ -1570,6 +1583,7 @@ enum View {
 enum Section {
     #[default]
     Sync,
+    Hosted,
     Appearance,
     Vaults,
     Updates,
@@ -2353,6 +2367,76 @@ impl Notebook {
         });
         if close && !downloading {
             self.update_prompt = false;
+        }
+    }
+    /// Settings › Hosted Sync: renting a ready-made server, which also funds development.
+    fn hosted_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = pal();
+        ui.label(egui::RichText::new("Every feature in Emerald is free, and stays free.").strong());
+        ui.label(muted("Sync runs through an Emerald server. You can run one yourself on any computer at no cost. If you would rather not, rent one from us: it is set up for you, and what you pay keeps Emerald going."));
+        ui.add_space(10.);
+        ui.label(egui::RichText::new("A rented server comes with").color(p.text));
+        ui.add_space(2.);
+        for item in [
+            "Ready a few minutes after checkout, nothing to install",
+            "Its own HTTPS address, reachable from anywhere",
+            "Daily backups and server updates done for you",
+            "One link or QR code connects each computer and phone",
+            "Your notes stay in a server of your own, not shared with other customers",
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("✓").color(p.accent));
+                ui.label(item);
+            });
+        }
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            if primary(ui, "Rent a server…").on_hover_text("Opens shop.galitube.de in your browser").clicked() {
+                ctx.open_url(egui::OpenUrl::new_tab(HOSTED_URL));
+            }
+            if ui.button("I already rented one").on_hover_text("Connect with the pairing link or code from the shop").clicked() {
+                self.settings = Some(Section::Sync);
+                self.sync_mode = 0;
+                if sync::current(&self.vault).is_some() {
+                    self.edit_server = true;
+                }
+            }
+            if ui.button("Run my own server…").clicked() {
+                ctx.open_url(egui::OpenUrl::new_tab(SELF_HOST_URL));
+            }
+        });
+        ui.add_space(6.);
+        ui.label(egui::RichText::new("The shop opens in your browser. Emerald sends nothing about you or your notes. After checkout, the shop shows a Connect button that opens Emerald and fills in the server for you.").small().color(p.muted));
+    }
+    /// Fill in Settings › Sync from an `emerald://` link. The user still presses Pair or
+    /// Connect, so a link alone never changes where notes go.
+    fn open_link(&mut self, link: &str) {
+        match sync::parse_link(link) {
+            Ok(l) => {
+                self.settings = Some(Section::Sync);
+                self.edit_server = sync::current(&self.vault).is_some();
+                self.server = l.server.clone();
+                self.server_vault = l.vault.unwrap_or_default();
+                self.server_vaults = None;
+                self.secret.clear();
+                let host = url_host(&l.server);
+                let replace = if self.edit_server { " Pairing replaces the server this vault syncs with now." } else { "" };
+                match l.code {
+                    Some(code) => {
+                        self.sync_mode = 0;
+                        self.pair_code = code;
+                        self.test_msg = Some((true, format!("A link filled in the server {host}. If you trust it, press Pair.{replace}")));
+                    }
+                    None => {
+                        self.sync_mode = 1;
+                        self.test_msg = Some((true, format!("A link filled in the server {host}. Enter its token to connect.")));
+                    }
+                }
+            }
+            Err(e) => {
+                self.settings = Some(Section::Sync);
+                self.test_msg = Some((false, format!("The link could not be used: {e}")));
+            }
         }
     }
     fn about_section(&mut self, ui: &mut egui::Ui) {
@@ -4766,6 +4850,7 @@ impl Notebook {
                     ui.add_space(6.);
                     for (sec, icon, label) in [
                         (Section::Sync, "sync", "Sync"),
+                        (Section::Hosted, "heart", "Hosted Sync"),
                         (Section::Appearance, "theme", "Appearance"),
                         (Section::Vaults, "folder", "Vaults"),
                         (Section::Updates, "update", "Updates"),
@@ -4790,6 +4875,7 @@ impl Notebook {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(24., 16.))), |ui| {
                     let (title, desc) = match section {
                         Section::Sync => ("Sync", ""),
+                        Section::Hosted => ("Hosted Sync", "Support Emerald and skip the server setup."),
                         Section::Appearance => ("Appearance", "How Emerald and your notes look."),
                         Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
                         Section::Updates => ("Updates", "Which versions Emerald offers you, and when it looks for them."),
@@ -4816,6 +4902,7 @@ impl Notebook {
                         ui.set_width(ui.available_width() - 8.);
                         match section {
                             Section::Sync => self.sync_section(ui, ctx, result),
+                            Section::Hosted => self.hosted_section(ui, ctx),
                             Section::Appearance => {
                                 setting(ui, "Theme", "Follow the system, or always use dark or light.", |ui| {
                                     if segmented(ui, &mut self.prefs.theme, &[(ThemePref::System, "System"), (ThemePref::Dark, "Dark"), (ThemePref::Light, "Light")]) {
@@ -5197,7 +5284,12 @@ impl Notebook {
                         });
                     }
                 });
-                ui.label(egui::RichText::new("On a computer that already syncs, open Settings › Sync › Add another device. Or start the server with emerald-server --pair.").small().color(p.muted));
+                ui.label(egui::RichText::new("On a computer that already syncs, open Settings › Sync › Add another device. Or start the server with emerald-server --pair. A rented server shows its code in the shop.").small().color(p.muted));
+                if self.edit_server && ui.button("Cancel").clicked() {
+                    self.edit_server = false;
+                    self.pair_code.clear();
+                    self.test_msg = None;
+                }
                 if let Some((ok, m)) = &self.test_msg {
                     ui.add_space(4.);
                     ui.label(egui::RichText::new(m.as_str()).color(if *ok { p.accent } else { p.red }));
@@ -6480,4 +6572,8 @@ fn friendly(e: &anyhow::Error) -> String {
     } else {
         m
     }
+}
+/// The host of a server URL, to show the user which server a link points at.
+fn url_host(server: &str) -> String {
+    reqwest::Url::parse(server).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| server.to_owned())
 }

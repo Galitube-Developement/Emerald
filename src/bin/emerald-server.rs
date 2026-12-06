@@ -26,6 +26,9 @@ async fn main() -> anyhow::Result<()> {
         println!("Pairing code: {} (works once, for 10 minutes)", vault.pairing.issue());
     }
     let app = emerald::api().with_state(vault);
-    axum::serve(tokio::net::TcpListener::bind(a.listen).await?, app).await?;
+    let listener = tokio::net::TcpListener::bind(a.listen).await?;
+    // Hosting panels such as Pterodactyl wait for this line to mark the server as running.
+    println!("Emerald server listening on {}", listener.local_addr()?);
+    axum::serve(listener, app).await?;
     Ok(())
 }

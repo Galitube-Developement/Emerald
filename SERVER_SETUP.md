@@ -255,6 +255,20 @@ systemctl status emerald-server
 
 The unit runs `/usr/bin/emerald-server --folder /var/lib/emerald/vault` (the Debian package path) as the `emerald` user. systemd reads the token file as root before starting the service, so the token never appears in the unit or on the command line. Combine it with Caddy or Tailscale above for remote devices.
 
+## Run with Docker
+
+Each release publishes a server image: `ghcr.io/galitube-developement/emerald-server:latest` for stable releases, plus `:beta`, `:nightly` and `:<version>` tags. It keeps the vaults in `/home/container/vault` and listens on port 7878:
+
+```sh
+mkdir -p ~/emerald-vault
+printf 'EMERALD_TOKEN=%s\n' "$(openssl rand -hex 32)" > ~/emerald.env
+chmod 600 ~/emerald.env
+docker run -d --name emerald-server --restart unless-stopped --env-file ~/emerald.env \
+  -p 127.0.0.1:7878:7878 -v ~/emerald-vault:/home/container/vault ghcr.io/galitube-developement/emerald-server:latest
+```
+
+The container runs as an unprivileged user (`container`), so make the vault folder writable for it if Docker reports permission errors. Put Caddy or Tailscale in front as described above for remote devices. `curl http://127.0.0.1:7878/health` answers `ok` when the server is up. The same image runs on Pterodactyl with the egg in `packaging/pterodactyl/`.
+
 ## Stop and restart
 
 Stop a foreground server with Ctrl+C. Restart it using the same token and folder. Clients store their sync URL and token in the current user's application configuration. The sync data is stored as ordinary files in the chosen server folder.

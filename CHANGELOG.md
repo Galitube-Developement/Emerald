@@ -16,6 +16,11 @@ kept), with notes from `## Unreleased`.
 
 ## Unreleased
 
+- **Settings › Hosted Sync**: rent a ready-made sync server from the Emerald shop if you'd rather not run one. It is optional, and every feature stays free.
+- `emerald://pair` links and QR codes from the shop or another device fill in Settings › Sync. You still press Pair and Connect.
+- The server logs a line when it starts listening, and answers `GET /health` without a token, for monitoring.
+- The server is available as a Docker image, `ghcr.io/galitube-developement/emerald-server`.
+
 ## 2.3.2
 
 - Update channels, in the new **Settings › Updates**: stay on **Stable**, or try new features early on **Beta** or **Nightly** (a build of the latest changes).
