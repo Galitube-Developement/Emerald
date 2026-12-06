@@ -1,0 +1,17 @@
+{
+  "admin": {
+    "listen": "127.0.0.1:2019",
+    "origins": ["127.0.0.1:2019"]
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "emerald": {
+          "listen": ["127.0.0.1:8880"],
+          "automatic_https": { "disable": true },
+          "routes": []
+        }
+      }
+    }
+  }
+}

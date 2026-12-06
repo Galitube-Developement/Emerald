@@ -26,11 +26,11 @@ Emerald app ── Rent a server… ──▶ Paymenter shop ── EmeraldSync 
 
 ### 1. The egg
 
-In Pterodactyl, open **Admin › Nests**, create a nest such as "Emerald", and choose **Import Egg** with [`packaging/pterodactyl/egg-emerald-sync.json`](../../packaging/pterodactyl/egg-emerald-sync.json). Note the nest ID and egg ID.
+In Pterodactyl, open **Admin › Nests**, create a nest such as "Emerald", and choose **Import Egg** with [`packaging/pterodactyl/egg-emerald-sync.json`](../../packaging/pterodactyl/egg-emerald-sync.json). Note the egg ID, and on Pterodactyl 1.x also the nest ID. New servers use the egg's first Docker image, so put the tag you want (such as `:nightly` for testing) first.
 
 The egg runs `ghcr.io/galitube-developement/emerald-server`. Each release publishes `:latest` (stable), `:beta`, `:nightly` and `:<version>` tags. You can build the image yourself instead, see [`packaging/pterodactyl/Dockerfile`](../../packaging/pterodactyl/Dockerfile).
 
-Create the allocations for these servers on `127.0.0.1`, or firewall their port range from the internet. Clients should only reach servers through Caddy, so traffic stays encrypted.
+Create the allocations for these servers on `127.0.0.1`, or firewall their port range from the internet. Clients should only reach servers through Caddy, so traffic stays encrypted. If the node also has public allocations, set the product's **Port range** to the `127.0.0.1` ports, or new servers may get a public port.
 
 ### 2. Caddy on each node
 
@@ -45,6 +45,18 @@ Every server gets its own HTTPS name, and Caddy gets certificates for those name
    - `admin.listen` and `origins`: a private address that **only Paymenter** can reach, over a private network, WireGuard or Tailscale, or with a firewall rule. The admin API has no password.
    - `endpoint`: your shop's `/emerald-sync-ask` URL. Caddy asks it before it requests a certificate, so it only gets certificates for live services.
 
+#### Caddy behind nginx
+
+If nginx or another web server already holds ports 80 and 443 on the node, let nginx handle HTTPS and Caddy only route:
+
+1. Get a wildcard certificate for `*.sync.galitube.de`. It needs a DNS challenge, for example with certbot and `python3-certbot-dns-cloudflare`:
+   ```bash
+   certbot certonly --dns-cloudflare --dns-cloudflare-credentials /root/.secrets/cloudflare.ini -d '*.sync.galitube.de' --cert-name sync.galitube.de
+   ```
+   The credentials file holds a Cloudflare API token with *Zone › DNS › Edit* for the zone. Make it readable only by root (`chmod 600`).
+2. Add [`nginx/emerald-sync.conf`](nginx/emerald-sync.conf) as an nginx site, with your base domain in place of `sync.example.org`, then run `nginx -t` and reload nginx.
+3. Start Caddy with [`caddy/emerald-proxy-behind-nginx.json`](caddy/emerald-proxy-behind-nginx.json) instead. It serves plain HTTP on `127.0.0.1:8880` and gets no certificates, so it doesn't need the `/emerald-sync-ask` endpoint. Its admin API is on `127.0.0.1:2019`, which suits a shop on the same host. Otherwise, move it to a private address as described above.
+
 ### 3. The Paymenter extension
 
 1. Copy `EmeraldSync/` to `extensions/Servers/EmeraldSync/` in your Paymenter install, then clear the caches:
@@ -54,12 +66,13 @@ Every server gets its own HTTPS name, and Caddy gets certificates for those name
 2. Under **Admin › Extensions › Servers**, add *Emerald Sync* and enter:
    - the panel URL
    - an application API key with read and write access to servers, users, nests, nodes, locations and allocations
-   - the egg ID and nest ID
+   - the egg ID, and on Pterodactyl 1.x the nest ID
    
    Then use **Test**.
 3. Create a category with the slug `emerald-sync`. The app's *Rent a server…* button opens `https://shop.galitube.de/products/emerald-sync`. Add one product per plan, set its server to *Emerald Sync*, and fill in:
    - location ID
    - base domain
+   - port range, if the location also has public allocations
    - Caddy admin URL
    - memory, disk, CPU and backup slots
 

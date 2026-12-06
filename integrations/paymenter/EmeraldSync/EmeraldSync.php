@@ -39,14 +39,14 @@ class EmeraldSync extends Server
             ['name' => 'host', 'label' => 'Pterodactyl panel URL', 'type' => 'text', 'required' => true, 'validation' => 'url', 'placeholder' => 'https://panel.example.org'],
             ['name' => 'api_key', 'label' => 'Pterodactyl application API key', 'type' => 'text', 'required' => true, 'encrypted' => true],
             ['name' => 'egg_id', 'label' => 'Emerald egg ID', 'type' => 'number', 'required' => true, 'description' => 'The ID of the imported "Emerald Sync Server" egg.'],
-            ['name' => 'nest_id', 'label' => 'Nest ID of that egg', 'type' => 'number', 'required' => true],
+            ['name' => 'nest_id', 'label' => 'Nest ID of that egg', 'type' => 'number', 'required' => false, 'description' => 'Needed for Pterodactyl 1.x only. Pterodactyl 2 finds the egg by its ID.'],
         ];
     }
 
     public function testConfig(): bool|string
     {
         try {
-            $this->request('/api/application/nests/' . $this->config('nest_id') . '/eggs/' . $this->config('egg_id'));
+            $this->egg();
         } catch (Exception $e) {
             return $e->getMessage();
         }
@@ -59,6 +59,7 @@ class EmeraldSync extends Server
         return [
             ['name' => 'location_id', 'label' => 'Pterodactyl location ID', 'type' => 'number', 'required' => true, 'description' => 'Where servers of this product are deployed. All its nodes must sit behind the Caddy below.'],
             ['name' => 'domain', 'label' => 'Base domain', 'type' => 'text', 'required' => true, 'placeholder' => 'sync.galitube.de', 'description' => 'Each server gets s-<service id>.<base domain>. Point *.<base domain> at the Caddy host.'],
+            ['name' => 'port_range', 'label' => 'Port range', 'type' => 'text', 'required' => false, 'placeholder' => '25600-25699', 'description' => 'Only allocations in these ports are used, such as your 127.0.0.1 allocations. Separate several ranges with commas. Leave empty to use any free allocation of the location.'],
             ['name' => 'caddy_admin', 'label' => 'Caddy admin API URL', 'type' => 'text', 'required' => false, 'placeholder' => 'http://10.0.0.2:2019', 'description' => 'Reachable only from Paymenter (private network or firewall). Leave empty to hand out http://ip:port addresses, which is for testing only.'],
             ['name' => 'memory', 'label' => 'Memory (MiB)', 'type' => 'number', 'required' => true, 'default' => 256],
             ['name' => 'disk', 'label' => 'Disk (MiB)', 'type' => 'number', 'required' => true, 'default' => 2048],
@@ -178,7 +179,7 @@ class EmeraldSync extends Server
         $settings = array_merge($settings, $properties);
         $token = bin2hex(random_bytes(32));
         $user = $this->panelUser($service);
-        $egg = $this->request('/api/application/nests/' . $this->config('nest_id') . '/eggs/' . $this->config('egg_id'));
+        $egg = $this->egg();
 
         $server = $this->request('/api/application/servers', 'post', [
             'name' => 'Emerald Sync #' . $service->id,
@@ -196,7 +197,7 @@ class EmeraldSync extends Server
                 'cpu' => (int) $settings['cpu'],
             ],
             'feature_limits' => ['databases' => 0, 'allocations' => 1, 'backups' => (int) $settings['backups']],
-            'deploy' => ['locations' => [(int) $settings['location_id']], 'dedicated_ip' => false, 'port_range' => []],
+            'deploy' => ['locations' => [(int) $settings['location_id']], 'dedicated_ip' => false, 'port_range' => $this->portRange($settings['port_range'] ?? '')],
             'start_on_completion' => true,
         ])['attributes'];
 
@@ -288,6 +289,34 @@ class EmeraldSync extends Server
         }
 
         return $response->json() ?? [];
+    }
+
+    /** The Emerald egg. Pterodactyl 2 serves eggs by ID, 1.x only under their nest. */
+    private function egg(): array
+    {
+        $response = Http::withToken($this->config('api_key'))->acceptJson()->timeout(30)->withoutRedirecting()
+            ->get(rtrim($this->config('host'), '/') . '/api/application/eggs/' . (int) $this->config('egg_id'));
+        if ($response->successful()) {
+            return $response->json() ?? [];
+        }
+        if ($response->status() !== 404 || !$this->config('nest_id')) {
+            throw new Exception('Pterodactyl: ' . ($response->json('errors.0.detail') ?? ('HTTP ' . $response->status())));
+        }
+
+        return $this->request('/api/application/nests/' . (int) $this->config('nest_id') . '/eggs/' . (int) $this->config('egg_id'));
+    }
+
+    /** "25600-25699, 25800" as Pterodactyl's deploy.port_range list. */
+    private function portRange(?string $value): array
+    {
+        $ranges = array_values(array_filter(array_map('trim', explode(',', (string) $value)), 'strlen'));
+        foreach ($ranges as $range) {
+            if (!preg_match('/^\d{1,5}(-\d{1,5})?$/', $range)) {
+                throw new Exception('Invalid port range: ' . $range);
+            }
+        }
+
+        return $ranges;
     }
 
     /** The Pterodactyl server of a service, found by its external ID. */
