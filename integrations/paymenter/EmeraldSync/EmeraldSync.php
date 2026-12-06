@@ -173,33 +173,23 @@ class EmeraldSync extends Server
 
     public function createServer(Service $service, $settings, $properties)
     {
-        if ($this->findServer($service)) {
+        $settings = array_merge($settings, $properties);
+        $server = $this->findServer($service);
+        if ($server && $service->properties()->where('key', 'emerald_address')->exists()) {
             throw new Exception('Server already exists');
         }
-        $settings = array_merge($settings, $properties);
-        $token = bin2hex(random_bytes(32));
-        $user = $this->panelUser($service);
-        $egg = $this->egg();
 
-        $server = $this->request('/api/application/servers', 'post', [
-            'name' => 'Emerald Sync #' . $service->id,
-            'external_id' => (string) $service->id,
-            'user' => $user,
-            'egg' => (int) $this->config('egg_id'),
-            'docker_image' => $egg['attributes']['docker_image'],
-            'startup' => $egg['attributes']['startup'],
-            'environment' => ['EMERALD_TOKEN' => $token],
-            'limits' => [
-                'memory' => (int) $settings['memory'],
-                'swap' => 0,
-                'disk' => (int) $settings['disk'],
-                'io' => 500,
-                'cpu' => (int) $settings['cpu'],
-            ],
-            'feature_limits' => ['databases' => 0, 'allocations' => 1, 'backups' => (int) $settings['backups']],
-            'deploy' => ['locations' => [(int) $settings['location_id']], 'dedicated_ip' => false, 'port_range' => $this->portRange($settings['port_range'] ?? '')],
-            'start_on_completion' => true,
-        ])['attributes'];
+        if ($server) {
+            // An earlier attempt made the server but failed afterwards (for example Caddy was
+            // unreachable). Finish that server instead of making a second one.
+            $token = $server['container']['environment']['EMERALD_TOKEN'] ?? '';
+            if (strlen($token) < 32) {
+                throw new Exception('Server exists but its token cannot be read; delete it in Pterodactyl and retry');
+            }
+        } else {
+            $token = bin2hex(random_bytes(32));
+            $server = $this->createPanelServer($service, $settings, $token);
+        }
 
         $allocation = $this->allocation($server['id']);
         $upstream = (in_array($allocation['ip'], ['0.0.0.0', '::'], true) ? '127.0.0.1' : $allocation['ip']) . ':' . $allocation['port'];
@@ -223,6 +213,33 @@ class EmeraldSync extends Server
             'address' => $address,
             'link' => rtrim($this->config('host'), '/') . '/server/' . $server['identifier'],
         ];
+    }
+
+    /** The Pterodactyl server for a new service, owned by the customer's panel account. */
+    private function createPanelServer(Service $service, array $settings, string $token): array
+    {
+        $user = $this->panelUser($service);
+        $egg = $this->egg();
+
+        return $this->request('/api/application/servers', 'post', [
+            'name' => 'Emerald Sync #' . $service->id,
+            'external_id' => (string) $service->id,
+            'user' => $user,
+            'egg' => (int) $this->config('egg_id'),
+            'docker_image' => $egg['attributes']['docker_image'],
+            'startup' => $egg['attributes']['startup'],
+            'environment' => ['EMERALD_TOKEN' => $token],
+            'limits' => [
+                'memory' => (int) $settings['memory'],
+                'swap' => 0,
+                'disk' => (int) $settings['disk'],
+                'io' => 500,
+                'cpu' => (int) $settings['cpu'],
+            ],
+            'feature_limits' => ['databases' => 0, 'allocations' => 1, 'backups' => (int) $settings['backups']],
+            'deploy' => ['locations' => [(int) $settings['location_id']], 'dedicated_ip' => false, 'port_range' => $this->portRange($settings['port_range'] ?? '')],
+            'start_on_completion' => true,
+        ])['attributes'];
     }
 
     public function suspendServer(Service $service, $settings, $properties)
@@ -278,11 +295,14 @@ class EmeraldSync extends Server
 
     public function request($url, $method = 'get', $data = []): array
     {
-        $response = Http::withToken($this->config('api_key'))
+        $client = Http::withToken($this->config('api_key'))
             ->acceptJson()
             ->timeout(30)
-            ->withoutRedirecting()
-            ->$method(rtrim($this->config('host'), '/') . $url, $data);
+            ->withoutRedirecting();
+        $url = rtrim($this->config('host'), '/') . $url;
+        // An empty $data on GET becomes Guzzle's "query" option, which replaces the query
+        // string in $url, so ?include= and ?filter[email]= would be lost.
+        $response = $data === [] ? $client->$method($url) : $client->$method($url, $data);
         if (!$response->successful()) {
             $detail = $response->json('errors.0.detail') ?? ('HTTP ' . $response->status());
             throw new Exception('Pterodactyl: ' . $detail);
@@ -350,8 +370,11 @@ class EmeraldSync extends Server
     {
         $user = $service->user;
         $found = $this->request('/api/application/users?' . http_build_query(['filter[email]' => $user->email]));
-        if (!empty($found['data'])) {
-            return $found['data'][0]['attributes']['id'];
+        // The filter matches parts of addresses, so pick the exact one.
+        foreach ($found['data'] ?? [] as $candidate) {
+            if (strcasecmp($candidate['attributes']['email'] ?? '', $user->email) === 0) {
+                return $candidate['attributes']['id'];
+            }
         }
 
         return $this->request('/api/application/users', 'post', [
