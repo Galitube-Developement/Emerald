@@ -8,7 +8,12 @@
       "servers": {
         "emerald": {
           "listen": [":443"],
-          "routes": []
+          "routes": [
+            {
+              "@id": "emerald-unknown-host",
+              "handle": [{ "handler": "static_response", "status_code": 404, "body": "Unknown Emerald server" }]
+            }
+          ]
         }
       }
     },

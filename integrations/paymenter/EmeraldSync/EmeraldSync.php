@@ -430,7 +430,9 @@ class EmeraldSync extends Server
     {
         $admin = rtrim($admin, '/');
         Http::timeout(10)->delete($admin . '/id/' . $this->caddyId($service));
-        $response = Http::timeout(10)->asJson()->post($admin . '/config/apps/http/servers/emerald/routes', [
+        // Insert at the front: the config ends with a catch-all route that answers unknown
+        // host names with 404, and routes after it would never match.
+        $response = Http::timeout(10)->asJson()->put($admin . '/config/apps/http/servers/emerald/routes/0', [
             '@id' => $this->caddyId($service),
             'match' => [['host' => [$hostname]]],
             'handle' => [[

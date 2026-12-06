@@ -47,6 +47,13 @@ Every server gets its own HTTPS name, and Caddy gets certificates for those name
    - `admin.listen` and `origins`: a private address that **only Paymenter** can reach, over a private network, WireGuard or Tailscale, or with a firewall rule. The admin API has no password.
    - `endpoint`: your shop's `/emerald-sync-ask` URL. Caddy asks it before it requests a certificate, so it only gets certificates for live services.
 
+Both Caddy configs end with a catch-all route, `emerald-unknown-host`, that answers names without a server with 404. The extension puts each new route in front of it. If your Caddy was set up before that route existed, `--resume` keeps the old config, so add it once:
+
+```bash
+curl -X POST -H 'Content-Type: application/json' http://127.0.0.1:2019/config/apps/http/servers/emerald/routes \
+  -d '{"@id":"emerald-unknown-host","handle":[{"handler":"static_response","status_code":404,"body":"Unknown Emerald server"}]}'
+```
+
 #### Caddy behind nginx
 
 If nginx or another web server already holds ports 80 and 443 on the node, let nginx handle HTTPS and Caddy only route:
