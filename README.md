@@ -9,9 +9,9 @@
 A fast, native Markdown notebook written in Rust, plus an optional sync server you host yourself.
 No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 
-[![Stable](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?sort=semver&color=2ecc71&label=stable)](https://github.com/Galitube-Developement/Emerald/releases/latest)
-[![Beta](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?include_prereleases&sort=semver&filter=*-beta*&color=f0a73a&label=beta)](https://github.com/Galitube-Developement/Emerald/releases)
-[![Nightly](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?include_prereleases&sort=semver&filter=*-nightly*&color=8e44ad&label=nightly)](https://github.com/Galitube-Developement/Emerald/releases)
+[![Stable](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?sort=semver&color=2ecc71&label=stable&cacheSeconds=3600)](https://github.com/Galitube-Developement/Emerald/releases/latest)
+[![Beta](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?include_prereleases&sort=semver&filter=*-beta*&color=f0a73a&label=beta&cacheSeconds=3600)](https://github.com/Galitube-Developement/Emerald/releases)
+[![Nightly](https://img.shields.io/github/v/release/Galitube-Developement/Emerald?include_prereleases&sort=semver&filter=*-nightly*&color=8e44ad&label=nightly&cacheSeconds=3600)](https://github.com/Galitube-Developement/Emerald/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ecc71)](LICENSE.md)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust)](https://www.rust-lang.org)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)
