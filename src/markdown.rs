@@ -255,11 +255,13 @@ fn inline(s: &str, st: &mut [Style], base: Style) {
     }
 }
 
-/// A part of a Markdown document for display: running text, or a pipe table.
+/// A part of a Markdown document for display: running text, a pipe table, or a fenced code
+/// block (its language as written after the fence, and the code without the fences).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Segment {
     Text(String),
     Table(Table),
+    Code { lang: String, code: String },
 }
 
 /// Horizontal alignment of a table column.
@@ -279,8 +281,24 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
 }
 
-/// Split Markdown into running text and top-level pipe tables, so tables can be laid out to
-/// fit the width they get. Tables inside code fences, quotes or lists stay in the text.
+/// The fence that opens a fenced code block on this line (already trimmed at the start),
+/// such as "```" or "~~~~".
+fn fence_open(t: &str) -> Option<String> {
+    let c = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let f: String = t.chars().take_while(|x| *x == c).collect();
+    // A backtick fence's info string can't hold backticks.
+    (f.len() >= 3 && !(c == '`' && t[f.len()..].contains('`'))).then_some(f)
+}
+/// Whether this line (trimmed at the start, indented `indent`) closes the block `fence` opened.
+fn fence_close(t: &str, indent: usize, fence: &str) -> bool {
+    let c = fence.chars().next().unwrap_or('`');
+    let t = t.trim_end();
+    indent < 4 && t.starts_with(fence) && t.trim_start_matches(c).is_empty()
+}
+
+/// Split Markdown into running text, top-level pipe tables and top-level fenced code blocks,
+/// so tables can be laid out to fit the width they get and code gets its own block. Tables
+/// and code inside quotes or lists stay in the text.
 pub fn segments(md: &str) -> Vec<Segment> {
     let lines: Vec<&str> = md.split_inclusive('\n').collect();
     let mut out = Vec::new();
@@ -292,16 +310,43 @@ pub fn segments(md: &str) -> Vec<Segment> {
         let t = line.trim_start();
         let indent = line.len() - t.len();
         if let Some(f) = &fence {
-            if indent < 4 && t.trim_end().starts_with(f.as_str()) && t.trim_end().trim_start_matches(f.chars().next().unwrap_or('`')).is_empty() {
+            if fence_close(t, indent, f) {
                 fence = None;
             }
             text.push_str(line);
             i += 1;
             continue;
         }
-        if indent < 4 && (t.starts_with("```") || t.starts_with("~~~")) {
-            let c = t.chars().next().unwrap_or('`');
-            fence = Some(t.chars().take_while(|x| *x == c).collect());
+        if let Some(f) = fence_open(t).filter(|_| indent < 4) {
+            // At the left edge the block is the document's own; indented it may belong to a
+            // list item, so it stays in the text.
+            if indent == 0 {
+                let lang = t[f.len()..].split_whitespace().next().unwrap_or("").to_owned();
+                let mut code = String::new();
+                let mut j = i + 1;
+                while j < lines.len() {
+                    let l = lines[j];
+                    let lt = l.trim_start();
+                    if fence_close(lt, l.len() - lt.len(), &f) {
+                        break;
+                    }
+                    code.push_str(l);
+                    j += 1;
+                }
+                if !text.is_empty() {
+                    out.push(Segment::Text(std::mem::take(&mut text)));
+                }
+                if code.ends_with('\n') {
+                    code.pop();
+                    if code.ends_with('\r') {
+                        code.pop();
+                    }
+                }
+                out.push(Segment::Code { lang, code });
+                i = j + 1;
+                continue;
+            }
+            fence = Some(f);
             text.push_str(line);
             i += 1;
             continue;
@@ -337,6 +382,58 @@ pub fn segments(md: &str) -> Vec<Segment> {
     }
     if !text.is_empty() {
         out.push(Segment::Text(text));
+    }
+    out
+}
+
+/// Where the task list boxes are, in order: the byte offset of the mark inside each `[ ]`,
+/// `[x]` or `[X]` that starts a list item (also in quotes and nested lists). Fenced code
+/// doesn't count. The preview's checkboxes are these, in the same order.
+pub fn task_marks(md: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut fence: Option<String> = None;
+    let mut at = 0;
+    for line in md.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        if let Some(f) = &fence {
+            if fence_close(t, indent, f) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(f) = fence_open(t).filter(|_| indent < 4) {
+            fence = Some(f);
+            continue;
+        }
+        // Quote markers, then the list marker.
+        let mut rest = t;
+        while let Some(r) = rest.strip_prefix('>') {
+            rest = r.trim_start();
+        }
+        let after = match rest.strip_prefix(['-', '*', '+']) {
+            Some(r) => r,
+            None => {
+                let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+                if digits == 0 || digits > 9 {
+                    continue;
+                }
+                match rest[digits..].strip_prefix(['.', ')']) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            }
+        };
+        if !after.starts_with([' ', '\t']) {
+            continue;
+        }
+        let item = after.trim_start_matches([' ', '\t']);
+        let b = item.as_bytes();
+        if b.len() >= 4 && b[0] == b'[' && matches!(b[1], b' ' | b'x' | b'X') && b[2] == b']' && matches!(b[3], b' ' | b'\t') {
+            out.push(start + line.len() - item.len() + 1);
+        }
     }
     out
 }
@@ -460,15 +557,39 @@ mod tests {
     fn tables_are_split_out() {
         let md = "# T\n\n| A | B |\n|---|:-:|\n| `x|y` | [l](u) |\n| one |\n\nafter\n```\n| a | b |\n|---|---|\n```\n";
         let seg = segments(md);
-        assert_eq!(seg.len(), 3);
+        assert_eq!(seg.len(), 4);
         assert_eq!(seg[0], Segment::Text("# T\n\n".into()));
         let Segment::Table(t) = &seg[1] else { panic!() };
         assert_eq!(t.header, ["A", "B"]);
         assert_eq!(t.align, [Align::Left, Align::Center]);
         assert_eq!(t.rows, [vec!["`x|y`".to_owned(), "[l](u)".into()], vec!["one".into(), String::new()]]);
-        assert!(matches!(&seg[2], Segment::Text(s) if s.starts_with("\nafter") && s.contains("| a | b |")));
+        assert_eq!(seg[2], Segment::Text("\nafter\n".into()));
+        // A table inside a code block is code.
+        assert_eq!(seg[3], Segment::Code { lang: String::new(), code: "| a | b |\n|---|---|".into() });
         // Not a table: a paragraph line directly above, or no delimiter row.
         assert_eq!(segments("text\n| a |\n|---|\n").len(), 1);
         assert_eq!(segments("| a | b |\n| c | d |\n").len(), 1);
+    }
+
+    #[test]
+    fn code_blocks_are_split_out() {
+        let seg = segments("Run:\n```rust title\nlet a = 1;\n\nlet b = 2;\n```\nDone\n");
+        assert_eq!(seg, [Segment::Text("Run:\n".into()), Segment::Code { lang: "rust".into(), code: "let a = 1;\n\nlet b = 2;".into() }, Segment::Text("Done\n".into())]);
+        // A longer fence holds a shorter one; an open fence runs to the end.
+        let seg = segments("~~~~\n~~~\n~~~~\n````md\nx");
+        assert_eq!(seg, [Segment::Code { lang: String::new(), code: "~~~".into() }, Segment::Code { lang: "md".into(), code: "x".into() }]);
+        // Inside a list item it stays in the text.
+        assert_eq!(segments("- item\n  ```\n  code\n  ```\n").len(), 1);
+    }
+
+    #[test]
+    fn task_boxes_are_found_in_order() {
+        let md = "- [ ] one\n  - [x] two\n> * [X] quoted\n1. [ ] numbered\n```\n- [ ] code\n```\n- [] no\n-[ ] no\n- [ ]\ntext [ ] no\n";
+        let marks: Vec<char> = task_marks(md).into_iter().map(|i| md.as_bytes()[i] as char).collect();
+        assert_eq!(marks, [' ', 'x', 'X', ' ']);
+        let at = task_marks(md);
+        assert_eq!(&md[at[1] - 1..at[1] + 2], "[x]");
+        assert_eq!(&md[at[3] - 1..at[3] + 2], "[ ]");
+        assert!(md[at[3]..].starts_with(" ] numbered"));
     }
 }

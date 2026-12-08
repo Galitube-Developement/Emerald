@@ -14,6 +14,17 @@ Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premad
 the next minor version with `-beta.N` or `-nightly.N` (counting from 1) (the five newest of each are kept),
 with notes from `## Unreleased`.
 
+## Unreleased
+
+- Code blocks in the preview have their own box: the language at the top left, a **Copy** button at the top right that shows **Copied** once it worked, and long lines wrap inside the box instead of being cut off.
+- Tick tasks in the preview: clicking a checkbox there ticks or unticks it in the note.
+- Tasks in the preview show their checkbox where the bullet goes, so their text lines up with the other list items. A heading at the top of a note now starts at the same height as in the editor.
+- **Reading view** has its own button (the eye) next to the side-by-side button, and the shortcut **Ctrl+Shift+E**.
+- **Tab** in the editor indents instead of jumping to the next link or button. On a list item it nests the item, with several lines selected it indents them all, and **Shift+Tab** takes the indent off again.
+- A click outside the command palette closes it.
+- Everything you can click shows the hand cursor when you point at it.
+- Folder paths show the way your system writes them (`C:\Users\…` on Windows) and end in "…" when they are too long, instead of running past the edge of the welcome window and the vault lists. Point at one to see all of it.
+
 ## 2.4.0
 
 - With several windows open, folders in the file list no longer flicker open and closed when you move or resize a window or it syncs: each window keeps its folders as you left them.

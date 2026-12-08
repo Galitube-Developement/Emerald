@@ -306,6 +306,9 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "star" => ico!("star"),
         "starred" => ico!("starred"),
         "slides" => ico!("slides"),
+        "read" => ico!("read"),
+        "copy" => ico!("copy"),
+        "check" => ico!("check"),
         "heart" => ico!("heart"),
         _ => ico!("panel"),
     }
@@ -451,16 +454,11 @@ fn vault_row(ui: &mut egui::Ui, path: &Path, current: bool) -> egui::Response {
     let icon = Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(16.));
     egui::Image::new(svg("dir")).tint(if current { p.accent } else { p.muted }).paint_at(ui, icon);
     ui.painter().text(Pos2::new(rect.left() + 34., rect.top() + 11.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14., egui::FontFamily::Name("bold".into())), p.text);
-    // One line: drop leading characters until the end of the path (the part that differs) fits.
-    let mut shown = home_relative(path);
+    // One line, cut with "…" at the end when it is too long; the whole path shows on hover.
     let font = egui::FontId::proportional(11.5);
-    let mut galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), p.muted);
-    while galley.size().x > rect.width() - 44. && shown.chars().count() > 8 {
-        shown = format!("…{}", shown.chars().skip(4).collect::<String>().trim_start_matches('…'));
-        galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), p.muted);
-    }
-    ui.painter().galley(Pos2::new(rect.left() + 34., rect.top() + 20.), galley, p.muted);
-    r.on_hover_text(path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
+    let shown = elide_end(ui, &home_relative(path), &font, rect.width() - 44.);
+    ui.painter().text(Pos2::new(rect.left() + 34., rect.top() + 20.), egui::Align2::LEFT_TOP, shown, font, p.muted);
+    r.on_hover_text(plain_path(path).display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// What the vault list shows about one vault, read once when the list opens.
 struct VaultInfo {
@@ -498,12 +496,13 @@ fn vault_card(ui: &mut egui::Ui, v: &VaultInfo, current: bool) -> egui::Response
     ui.painter().text(Pos2::new(rect.left() + 40., rect.top() + 17.), egui::Align2::LEFT_CENTER, &name, egui::FontId::new(14.5, egui::FontFamily::Name("bold".into())), p.text);
     let status = format!("{} · {}{}", plural(v.notes, "note"), v.sync.as_deref().unwrap_or("not synced"), if current { " · open now" } else { "" });
     ui.painter().text(Pos2::new(rect.left() + 40., rect.top() + 36.), egui::Align2::LEFT_CENTER, status, egui::FontId::proportional(12.), if v.sync.is_some() { p.accent } else { p.muted });
-    let galley = ui.painter().layout_no_wrap(home_relative(&v.path), egui::FontId::proportional(11.5), p.muted);
-    let w = galley.size().x;
-    if w < rect.width() - 260. {
-        ui.painter().galley(Pos2::new(rect.right() - 14. - w, rect.top() + 11.), galley, p.muted);
+    let font = egui::FontId::proportional(11.5);
+    let room = rect.width() - 260.;
+    if room > 60. {
+        let shown = elide_end(ui, &home_relative(&v.path), &font, room);
+        ui.painter().text(Pos2::new(rect.right() - 14., rect.top() + 11.), egui::Align2::RIGHT_CENTER, shown, font, p.muted);
     }
-    r.on_hover_text(v.path.display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
+    r.on_hover_text(plain_path(&v.path).display().to_string()).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// Colours for folders in the graph, distinct in both themes.
 fn folder_colour(i: usize) -> Color32 {
@@ -511,12 +510,37 @@ fn folder_colour(i: usize) -> Color32 {
     let (r, g, b) = C[i % C.len()];
     Color32::from_rgb(r, g, b)
 }
-/// A path with the home folder written as `~`, so the part that matters fits.
+/// A folder written the way this system writes it: `C:\Users\…` on Windows, with the
+/// home folder as `~` on macOS and Linux.
 fn home_relative(path: &Path) -> String {
+    let path = plain_path(path);
+    if cfg!(windows) {
+        return path.display().to_string();
+    }
     match dirs::home_dir().and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
+}
+/// `text` on one line at most `max` wide: cut at the end with "…" when it is longer.
+fn elide_end(ui: &egui::Ui, text: &str, font: &egui::FontId, max: f32) -> String {
+    let width = |t: String| ui.fonts(|f| f.layout_no_wrap(t, font.clone(), Color32::WHITE).size().x);
+    if width(text.to_owned()) <= max {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    // The longest start that still fits with the "…" after it.
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if width(chars[..mid].iter().collect::<String>() + "…") <= max {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    chars[..lo].iter().collect::<String>().trim_end().to_owned() + "…"
 }
 fn muted(t: impl Into<String>) -> egui::RichText {
     egui::RichText::new(t.into()).color(pal().muted)
@@ -648,14 +672,33 @@ fn centered<R>(ui: &mut egui::Ui, max: f32, add: impl FnOnce(&mut egui::Ui) -> R
 }
 /// Show Markdown so it always fits the width it gets: pipe tables are laid out here, with
 /// columns shared out across the available width and cell text wrapped, instead of growing
-/// past the edge (which also widened every paragraph after the table).
-fn show_markdown(ui: &mut egui::Ui, cache: &mut CommonMarkCache, md: &str) {
-    use emerald::markdown::{segments, Segment};
+/// past the edge (which also widened every paragraph after the table). Fenced code gets its
+/// own block with a Copy button.
+///
+/// With `tasks`, the task list boxes can be ticked: the result is then the number of the box
+/// that was clicked, counting the boxes of `md` in order (`markdown::task_marks`).
+fn show_markdown(ui: &mut egui::Ui, cache: &mut CommonMarkCache, md: &str, tasks: bool) -> Option<usize> {
+    use emerald::markdown::{segments, task_marks, Segment};
     let width = ui.available_width();
+    let mut clicked = None;
     ui.vertical(|ui| {
         ui.set_max_width(width);
+        // Boxes in the text segments before this one.
+        let mut before = 0;
         for (i, seg) in segments(md).iter().enumerate() {
             ui.push_id(("md-seg", i), |ui| match seg {
+                Segment::Text(t) if tasks => {
+                    let mut m = t.clone();
+                    CommonMarkViewer::new().show_mut(ui, cache, &mut m);
+                    let marks = task_marks(t);
+                    if m != *t {
+                        // The box whose mark changed.
+                        if let Some(k) = marks.iter().position(|&at| m.as_bytes().get(at) != t.as_bytes().get(at)) {
+                            clicked = Some(before + k);
+                        }
+                    }
+                    before += marks.len();
+                }
                 Segment::Text(t) => {
                     CommonMarkViewer::new().show(ui, cache, t);
                 }
@@ -663,9 +706,63 @@ fn show_markdown(ui: &mut egui::Ui, cache: &mut CommonMarkCache, md: &str) {
                     ui.add_space(4.);
                     markdown_table(ui, cache, t);
                 }
+                Segment::Code { lang, code } => code_block(ui, lang, code),
             });
         }
     });
+    clicked
+}
+/// A fenced code block: a header with the language and a Copy button at its right end, then
+/// the code in monospace, scrolling sideways when a line is too long instead of wrapping.
+fn code_block(ui: &mut egui::Ui, lang: &str, code: &str) {
+    let p = pal();
+    let id = ui.id().with("code");
+    let now = ui.input(|i| i.time);
+    let copied = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 1.6);
+    if copied {
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    ui.add_space(4.);
+    egui::Frame::new().fill(p.code_bg).stroke(egui::Stroke::new(1.0_f32, p.line)).corner_radius(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        // Header: language on the left, Copy on the right.
+        let head = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 30.));
+        ui.allocate_rect(head, egui::Sense::hover());
+        if !lang.is_empty() {
+            ui.painter().text(Pos2::new(head.left() + 12., head.center().y), egui::Align2::LEFT_CENTER, lang, egui::FontId::proportional(11.5), p.muted);
+        }
+        let label = if copied { "Copied" } else { "Copy" };
+        let font = egui::FontId::proportional(12.);
+        let text_w = ui.fonts(|f| f.layout_no_wrap(label.to_owned(), font.clone(), p.text).size().x);
+        let btn = Rect::from_min_max(Pos2::new(head.right() - 4. - (8. + 14. + 5. + text_w + 9.), head.top() + 3.), Pos2::new(head.right() - 4., head.bottom() - 3.));
+        let r = ui.interact(btn, id.with("copy"), egui::Sense::click());
+        if r.hovered() {
+            ui.painter().rect_filled(btn, 6., p.hover);
+        }
+        let c = if copied { p.accent } else if r.hovered() { p.text } else { p.muted };
+        egui::Image::new(svg(if copied { "check" } else { "copy" })).tint(c).paint_at(ui, Rect::from_center_size(Pos2::new(btn.left() + 8. + 7., btn.center().y), Vec2::splat(14.)));
+        ui.painter().text(Pos2::new(btn.left() + 8. + 14. + 5., btn.center().y), egui::Align2::LEFT_CENTER, label, font, c);
+        if r.on_hover_text("Copy the code").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            ui.ctx().copy_text(code.to_owned());
+            ui.data_mut(|d| d.insert_temp(id, now));
+        }
+        ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0_f32, p.line));
+        // The code, selectable. Long lines wrap inside the block, so nothing is cut off at the
+        // right edge and no scroll bar sits under the code.
+        egui::Frame::new().inner_margin(egui::Margin { left: 12, right: 12, top: 9, bottom: 10 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut job = egui::text::LayoutJob::single_section(
+                code.to_owned(),
+                egui::TextFormat { font_id: mono.clone(), color: p.text, line_height: Some(mono.size * 1.5), ..Default::default() },
+            );
+            job.wrap.max_width = ui.available_width();
+            job.wrap.break_anywhere = true;
+            ui.add(egui::Label::new(job).selectable(true).wrap_mode(egui::TextWrapMode::Wrap));
+        });
+    });
+    ui.add_space(6.);
 }
 /// Column widths for a table `avail` wide, from what each column needs at the least (its
 /// longest word) and at the most (its longest cell on one line), the way browsers lay out
@@ -1006,6 +1103,54 @@ fn continue_list(text: &str, at: usize) -> Option<(String, usize)> {
     let pos = out.chars().count();
     out.extend(chars[at..].iter());
     Some((out, pos))
+}
+/// Tab and Shift+Tab in the editor, on the selection `a..b` (character positions). Shift+Tab
+/// takes one indent (a tab or up to four spaces) off every line the selection touches. Tab
+/// puts a tab in front of each of those lines when the selection spans lines or the line is
+/// a list item (which nests it); otherwise it types a tab in place of the selection.
+/// Returns the new text and selection.
+fn tab_key(text: &str, a: usize, b: usize, outdent: bool) -> (String, usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let (a, b) = (a.min(b).min(chars.len()), a.max(b).min(chars.len()));
+    let first = chars[..a].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+    // A selection that ends right after a line break doesn't take in the line after it.
+    let last = if b > a && chars[b - 1] == '\n' { b - 1 } else { b };
+    let multi = chars[a..b].contains(&'\n');
+    let line: String = chars[first..].iter().take_while(|c| **c != '\n').collect();
+    let rest = line.trim_start_matches([' ', '\t']);
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let list = ["- ", "* ", "+ "].iter().any(|m| rest.starts_with(m)) || (digits > 0 && [". ", ") "].iter().any(|d| rest[digits..].starts_with(d)));
+    if !outdent && !multi && !list {
+        let mut out: String = chars[..a].iter().collect();
+        out.push('\t');
+        out.extend(&chars[b..]);
+        return (out, a + 1, a + 1);
+    }
+    let mut starts = vec![first];
+    starts.extend((first..last).filter(|&i| chars[i] == '\n').map(|i| i + 1));
+    let (mut na, mut nb) = (a, b);
+    let mut out = String::with_capacity(text.len() + starts.len());
+    let mut i = 0;
+    for s in starts {
+        out.extend(&chars[i..s]);
+        i = s;
+        if outdent {
+            let n = if chars.get(s) == Some(&'\t') { 1 } else { chars[s..].iter().take(4).take_while(|c| **c == ' ').count() };
+            i = s + n;
+            na -= n.min(a.saturating_sub(s));
+            nb -= n.min(b.saturating_sub(s));
+        } else {
+            out.push('\t');
+            if a > s || (a == s && a == b) {
+                na += 1;
+            }
+            if b >= s {
+                nb += 1;
+            }
+        }
+    }
+    out.extend(&chars[i..]);
+    (out, na, nb)
 }
 /// Finds the note a link means, the way Obsidian does: `[[Plan]]` written in
 /// `Projects/Roadmap.md` reaches `Projects/Plan.md`, or any `Plan.md` in the vault when
@@ -1523,6 +1668,21 @@ mod tests {
         assert_eq!(tags("# Title\nWork on #Idea and #work/2026 today.\nemail me@x#no\n```\n#code\n```\n#idea again #123"), vec!["#idea", "#work/2026"]);
     }
     #[test]
+    fn tab_indents_and_outdents() {
+        // In running text Tab types a tab in place of the selection.
+        assert_eq!(tab_key("ab", 1, 1, false), ("a\tb".into(), 2, 2));
+        assert_eq!(tab_key("abc", 1, 2, false), ("a\tc".into(), 2, 2));
+        // On a list item it nests the whole item, wherever the cursor is.
+        assert_eq!(tab_key("- a\n- b", 6, 6, false), ("- a\n\t- b".into(), 7, 7));
+        // Several lines: each gets one, the selection grows with them.
+        assert_eq!(tab_key("x\ny\nz", 0, 3, false), ("\tx\n\ty\nz".into(), 0, 5));
+        // A selection ending at a line start leaves that line alone.
+        assert_eq!(tab_key("x\ny\n", 0, 2, false), ("\tx\ny\n".into(), 0, 3));
+        // Shift+Tab takes a tab or up to four spaces off each line.
+        assert_eq!(tab_key("\t- a\n      b", 2, 10, true), ("- a\n  b".into(), 1, 5));
+        assert_eq!(tab_key("no indent", 3, 3, true), ("no indent".into(), 3, 3));
+    }
+    #[test]
     fn enter_continues_and_ends_lists() {
         assert_eq!(continue_list("- Eggs", 6), Some(("- Eggs\n- ".into(), 9)));
         assert_eq!(continue_list("  * a", 5), Some(("  * a\n  * ".into(), 10)));
@@ -1817,6 +1977,11 @@ enum PalMode {
     Merge,
 }
 fn config_dir() -> Option<PathBuf> {
+    // For trying a build beside the installed Emerald: its own settings, and its own
+    // single-instance handle, so it doesn't hand its window over to the running one.
+    if let Some(d) = std::env::var_os("EMERALD_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d));
+    }
     dirs::config_dir().map(|d| d.join("Emerald"))
 }
 fn load_json<T: serde::de::DeserializeOwned + Default>(p: Option<PathBuf>) -> T {
@@ -2206,6 +2371,8 @@ struct Notebook {
     update_msg: Option<(bool, String)>,
     // windows
     palette: bool,
+    /// The palette was already on screen last frame, so a click outside it closes it.
+    pal_was_open: bool,
     pal_query: String,
     pal_sel: usize,
     vault_win: Option<String>,
@@ -2359,6 +2526,7 @@ impl Notebook {
             update_job: None,
             update_msg: None,
             palette: false,
+            pal_was_open: false,
             pal_query: String::new(),
             pal_sel: 0,
             vault_win: None,
@@ -3855,6 +4023,10 @@ impl Notebook {
         if k_open && self.on(Plugin::QuickSwitcher) {
             self.open_palette(PalMode::Notes);
         }
+        // Ctrl+Shift+E first: Ctrl+E would take it too.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)) {
+            self.toggle_reading();
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E)) && !self.doc.name.is_empty() && self.view != View::Graph {
             self.toggle_side_preview();
         }
@@ -4310,7 +4482,7 @@ impl Notebook {
                                             ui.set_width(ui.available_width());
                                             ui.label(egui::RichText::new("Linked passage").small().color(p.accent));
                                             ui.push_id("peek-excerpt", |ui| {
-                                                show_markdown(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&ex)));
+                                                show_markdown(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&ex)), false);
                                             });
                                         });
                                     ui.add_space(10.);
@@ -4322,7 +4494,7 @@ impl Notebook {
                             }
                         }
                         ui.push_id("peek-note", |ui| {
-                            show_markdown(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&text)));
+                            show_markdown(ui, &mut self.peek_cache, &wiki_to_md(&strip_block_ids(&text)), false);
                         });
                     });
                     for t in targets {
@@ -4763,7 +4935,11 @@ impl Notebook {
                                     ui.close_menu();
                                 }
                             });
-                            if self.view != View::Preview && ib(ui, "split", "Preview beside the editor (Ctrl+E)", self.prefs.side_preview).clicked() {
+                            let reading = self.view == View::Preview;
+                            if ib(ui, "read", if reading { "Back to editing (Ctrl+Shift+E)" } else { "Reading view: only the rendered note (Ctrl+Shift+E)" }, reading).clicked() {
+                                self.toggle_reading();
+                            }
+                            if !reading && ib(ui, "split", "Preview beside the editor (Ctrl+E)", self.prefs.side_preview).clicked() {
                                 self.toggle_side_preview();
                             }
                             if self.on(Plugin::Bookmarks) {
@@ -4945,6 +5121,21 @@ impl Notebook {
         if let Err(e) = result {
             self.fail(e);
         }
+        hand_over_clickables(ctx);
+    }
+}
+
+/// The system's hand cursor over everything that reacts to a click (buttons, rows, tabs,
+/// cards, checkboxes), not only over the widgets that ask for it themselves. Text fields keep
+/// their I-beam and things that are dragged keep the arrow.
+fn hand_over_clickables(ctx: &egui::Context) {
+    if ctx.output(|o| o.cursor_icon) != egui::CursorIcon::Default || ctx.dragged_id().is_some() {
+        return;
+    }
+    let hovered = ctx.interaction_snapshot(|s| s.hovered.clone());
+    let clickable = hovered.iter().any(|id| ctx.read_response(*id).is_some_and(|r| r.enabled() && r.sense.senses_click() && !r.sense.senses_drag()));
+    if clickable {
+        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 }
 
@@ -4958,7 +5149,10 @@ impl Notebook {
         for t in &targets {
             self.cache.add_link_hook(format!("emerald:{t}"));
         }
-        show_markdown(ui, &mut self.cache, &md);
+        // Ticking a box in the preview ticks it in the note, like typing x in the editor.
+        if let Some(k) = show_markdown(ui, &mut self.cache, &md, true) {
+            self.toggle_task(k);
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         let mut act = None;
         for t in targets {
@@ -4967,6 +5161,29 @@ impl Notebook {
             }
         }
         act
+    }
+    /// Tick or untick the note's `k`-th task box (counted after the front matter, the way the
+    /// preview shows them). The mark is one character either way, so the editor's cursor
+    /// stays where it was.
+    fn toggle_task(&mut self, k: usize) {
+        let body = self.doc.text.len() - strip_front_matter(&self.doc.text).len();
+        let Some(at) = emerald::markdown::task_marks(&self.doc.text[body..]).get(k).map(|a| body + a) else {
+            return;
+        };
+        let mark = if self.doc.text.as_bytes()[at] == b' ' { "x" } else { " " };
+        self.doc.text.replace_range(at..at + 1, mark);
+        self.doc.dirty = true;
+        self.last_edit = Some(Instant::now());
+    }
+    /// Switch between editing and reading view (only the rendered note, no Markdown).
+    fn toggle_reading(&mut self) {
+        if self.doc.name.is_empty() || self.view == View::Graph {
+            return;
+        }
+        self.view = if self.view == View::Preview { View::Edit } else { View::Preview };
+        if self.view == View::Edit {
+            self.focus_editor = true;
+        }
     }
     /// Show or hide the rendered note beside the editor. From reading view it goes back to editing.
     fn toggle_side_preview(&mut self) {
@@ -5107,6 +5324,31 @@ impl Notebook {
                 }
             }
         }
+        // Tab indents inside the note instead of moving on to the next button or link
+        // (the editor keeps the focus, see lock_focus below). Shift+Tab is checked first:
+        // a key without modifiers would take it too.
+        if insert.is_none() && slash_pick.is_none() && ui.memory(|m| m.has_focus(eid)) {
+            let tab = ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab) {
+                    Some(true)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            if let (Some(outdent), Some(mut st)) = (tab, egui::TextEdit::load_state(ui.ctx(), eid)) {
+                let c = st.cursor.char_range().map_or((0, 0), |c| (c.primary.index, c.secondary.index));
+                let (text, a, b) = tab_key(&self.doc.text, c.0.min(c.1), c.0.max(c.1), outdent);
+                if text != self.doc.text {
+                    self.doc.text = text;
+                    self.doc.dirty = true;
+                    self.last_edit = Some(Instant::now());
+                }
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+                st.store(ui.ctx(), eid);
+            }
+        }
         let plain = self.prefs.plain_editor;
         let mut layouter = |ui: &egui::Ui, text: &str, wrap: f32| {
             if plain {
@@ -5121,6 +5363,7 @@ impl Notebook {
             .id(eid)
             .layouter(&mut layouter)
             .frame(false)
+            .lock_focus(true)
             .hint_text(muted("Start typing… type [[ to link another note. Ctrl+click a link to preview it."))
             .desired_width(f32::INFINITY)
             .desired_rows(26)
@@ -5348,7 +5591,7 @@ impl Notebook {
             }
             "move" => self.move_win = Some((self.doc.name.clone(), folder_of(&self.doc.name).trim_end_matches('/').to_owned())),
             "delete" => self.confirm_delete = Some(self.doc.name.clone()),
-            "preview" => self.view = if self.view == View::Preview { View::Edit } else { View::Preview },
+            "preview" => self.toggle_reading(),
             "copy-link" => {
                 let sel = self.last_sel.unwrap_or((0, 0));
                 self.copy_anchor_link(ctx, sel, false);
@@ -5373,6 +5616,7 @@ impl Notebook {
 
     fn palette_window(&mut self, ctx: &egui::Context, result: &mut Result<()>) {
         if !self.palette {
+            self.pal_was_open = false;
             return;
         }
         let p = pal();
@@ -5452,7 +5696,7 @@ impl Notebook {
         if !self.doc.name.is_empty() {
             cmds.push(("Rename current note".into(), "", "rename"));
             cmds.push(("Move current note to folder…".into(), "", "move"));
-            cmds.push(("Toggle reading view".into(), "", "preview"));
+            cmds.push(("Toggle reading view".into(), "Ctrl+Shift+E", "preview"));
             cmds.push(("Toggle preview beside the editor".into(), "Ctrl+E", "split"));
             cmds.push(("Copy link to the current line or selection".into(), "Ctrl+Shift+L", "copy-link"));
             cmds.push(("Delete current note".into(), "", "delete"));
@@ -5518,10 +5762,9 @@ impl Notebook {
             self.pal_sel = self.pal_sel.min(shown.len() - 1);
         }
         let mut chosen: Option<String> = None;
-        let keep = !esc;
         let before = self.pal_query.clone();
         let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.side);
-        egui::Window::new("palette")
+        let win = egui::Window::new("palette")
             .title_bar(false)
             .resizable(false)
             .frame(frame)
@@ -5652,6 +5895,10 @@ impl Notebook {
                     });
                 });
             });
+        // A click anywhere outside closes it, like Esc. Not on the frame it opened: the click
+        // that opened it (on the Commands button) is outside it too.
+        let outside = self.pal_was_open && win.is_some_and(|s| s.response.clicked_elsewhere());
+        self.pal_was_open = true;
         if self.pal_query != before {
             self.pal_sel = 0;
         }
@@ -5660,7 +5907,7 @@ impl Notebook {
             chosen = shown.get(self.pal_sel).map(|s| s.2.clone()).or_else(|| create.then(|| format!("note:{}", note_name(&q))));
         }
         // Close first: a command may open the palette again in another mode.
-        self.palette = keep && chosen.is_none();
+        self.palette = !esc && !outside && chosen.is_none();
         if !self.palette {
             self.pal_mode = PalMode::All;
         }
@@ -5821,6 +6068,8 @@ impl Notebook {
                                     ("/", "At the start of a line: slash commands (when that plugin is on)"),
                                     ("Ctrl+G", "Graph view"),
                                     ("Ctrl+E", "Preview beside the editor"),
+                                    ("Ctrl+Shift+E", "Reading view: only the rendered note"),
+                                    ("Tab, Shift+Tab", "In the editor: indent or outdent (the selected lines)"),
                                     ("Ctrl+W", "Close tab"),
                                     ("Ctrl+\\", "Show or hide the sidebar"),
                                     ("Alt+↑, Alt+↓", "Previous or next note in the file tree"),
@@ -5937,7 +6186,7 @@ impl Notebook {
         let lan = lan_address().map(|ip| format!("http://{ip}:{}", h.port));
         ui.label(egui::RichText::new("● This computer is serving your vaults").color(p.accent).strong());
         ui.label(muted(format!("Address for your other devices: {}", lan.as_deref().unwrap_or("(not on a network)"))));
-        ui.label(muted(format!("Shared copy: {}", home_relative(&h.folder))));
+        ui.add(egui::Label::new(muted(format!("Shared copy: {}", home_relative(&h.folder)))).truncate()).on_hover_text(plain_path(&h.folder).display().to_string());
         ui.add_space(6.);
         let here = sync::current(&self.vault).is_some_and(|(srv, _, _)| srv.contains(&format!("127.0.0.1:{}", h.port)));
         ui.horizontal(|ui| {
@@ -7250,7 +7499,7 @@ impl Notebook {
                 }
                 match slides.get(i) {
                     Some(s) => {
-                        ui.push_id(("slide-md", i), |ui| show_markdown(ui, &mut self.cache, s));
+                        ui.push_id(("slide-md", i), |ui| show_markdown(ui, &mut self.cache, s, false));
                     }
                     None => {
                         ui.label(muted("This note is empty. Write slides separated by lines holding only ---."));
@@ -7621,7 +7870,7 @@ impl Notebook {
 
     fn vaults_section(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("This vault").strong());
-        ui.label(muted(home_relative(&self.vault.root)));
+        ui.add(egui::Label::new(muted(home_relative(&self.vault.root))).truncate()).on_hover_text(plain_path(&self.vault.root).display().to_string());
         match sync::current(&self.vault) {
             Some((server, v, _)) => ui.label(muted(format!("Synced with {} on {server}", v.map(|v| format!("\"{v}\"")).unwrap_or_else(|| "the main vault".into())))),
             None => ui.label(muted("Not synced")),
@@ -7820,7 +8069,11 @@ impl Notebook {
                 ui.painter().rect(rect, 8., fill, egui::Stroke::new(1.0_f32, if main { p.accent } else { p.line }), egui::StrokeKind::Inside);
                 let (tc, sc) = if main { (p.on_accent, p.on_accent.gamma_multiply(0.85)) } else { (p.text, p.muted) };
                 ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 17.), egui::Align2::LEFT_CENTER, title, egui::FontId::new(14.5, egui::FontFamily::Name("bold".into())), tc);
-                ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 36.), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(12.), sc);
+                // One line inside the card: a long folder path ends in "…" (all of it on hover).
+                let font = egui::FontId::proportional(12.);
+                let shown = elide_end(ui, text, &font, rect.width() - 28.);
+                let r = if shown != text { r.on_hover_text(text) } else { r };
+                ui.painter().text(Pos2::new(rect.left() + 14., rect.top() + 36.), egui::Align2::LEFT_CENTER, shown, font, sc);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     pick = Some(k);
                 }
