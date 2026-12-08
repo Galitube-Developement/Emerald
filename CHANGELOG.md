@@ -16,6 +16,7 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- Fixed: Emerald closed right after starting, every time, when the open note had bold or italic text with a character such as "–" in it (for example `**2026-12-06 – note**`). Should highlighting ever fail again, the note shows as plain text instead.
 - Code blocks in the preview have their own box: the language at the top left, a **Copy** button at the top right that shows **Copied** once it worked, and long lines wrap inside the box instead of being cut off.
 - Tick tasks in the preview: clicking a checkbox there ticks or unticks it in the note.
 - Tasks in the preview show their checkbox where the bullet goes, so their text lines up with the other list items. A heading at the top of a note now starts at the same height as in the editor.
