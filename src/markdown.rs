@@ -153,7 +153,9 @@ fn find_close(s: &str, from: usize, marker: &str) -> Option<usize> {
     let b = s.as_bytes();
     let mut i = from + 1;
     while i + marker.len() <= s.len() {
-        if s[i..].starts_with(marker) && !b[i - 1].is_ascii_whitespace() {
+        // Compared as bytes: `i` steps through every byte, also inside characters such as
+        // "–" that take several, where slicing the string would panic.
+        if b[i..].starts_with(marker.as_bytes()) && !b[i - 1].is_ascii_whitespace() {
             let single = marker.len() == 1;
             let doubled = single && (b.get(i + 1) == Some(&b[i]) || b[i - 1] == b[i]);
             let word_after = marker == "_" && b.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric());
@@ -470,5 +472,24 @@ mod tests {
         // Not a table: a paragraph line directly above, or no delimiter row.
         assert_eq!(segments("text\n| a |\n|---|\n").len(), 1);
         assert_eq!(segments("| a | b |\n| c | d |\n").len(), 1);
+    }
+
+    #[test]
+    fn characters_of_several_bytes_never_break_styling() {
+        // This line closed Emerald on start: "*" searched for its closing "*" byte by byte
+        // and sliced the text inside the "–".
+        let line = "- *Draft – v2 [[Plan]]* and **bold – x** `c – d` _a – b_ ~~s – t~~ #tag–x";
+        let runs = styles(line);
+        assert_eq!(runs.last().unwrap().0.end, line.len());
+        // Every marker next to every multi-byte character, at every position.
+        for ch in ["–", "é", "😀", "→"] {
+            for m in ["*", "**", "_", "__", "~~", "`", "[[", "]]", "[", "](", ")", "#", "> ", "- ", "- [ ] "] {
+                for n in 0..4 {
+                    let text = format!("{}{m}{}{ch}{m}{}", ch.repeat(n), ch.repeat(2 - n % 2), ch.repeat(n));
+                    let runs = styles(&text);
+                    assert!(runs.windows(2).all(|w| w[0].0.end == w[1].0.start), "{text}");
+                }
+            }
+        }
     }
 }

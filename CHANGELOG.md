@@ -14,6 +14,10 @@ Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premad
 the next minor version with `-beta.N` or `-nightly.N` (counting from 1) (the five newest of each are kept),
 with notes from `## Unreleased`.
 
+## 2.4.1
+
+- Fixed: Emerald closed right after starting, every time, when the open note had bold or italic text with a character such as "–" in it (for example `**2026-12-06 – note**`). Should highlighting ever fail again, the note shows as plain text instead.
+
 ## 2.4.0
 
 - With several windows open, folders in the file list no longer flicker open and closed when you move or resize a window or it syncs: each window keeps its folders as you left them.

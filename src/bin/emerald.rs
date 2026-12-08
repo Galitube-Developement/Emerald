@@ -791,7 +791,10 @@ fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui:
     use emerald::markdown::{styles, Kind};
     let p = pal();
     let mut job = egui::text::LayoutJob::default();
-    for (r, st) in styles(text) {
+    // A mistake in the highlighting must never close Emerald: the open note is laid out again
+    // on the next start, so it would close every time. Show the text unstyled instead.
+    let runs = std::panic::catch_unwind(|| styles(text)).unwrap_or_else(|_| vec![(0..text.len(), Default::default())]);
+    for (r, st) in runs {
         let mono = st.mono;
         let size = match st.heading {
             1 => 22.,
