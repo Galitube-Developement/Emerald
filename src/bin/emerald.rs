@@ -4437,7 +4437,7 @@ impl Notebook {
                         }
                         let sync_on = self.on(Plugin::Sync);
                         let (txt, col, tip) = match &self.sync_state {
-                            _ if !sync_on => ("Sync off".to_owned(), p.muted, "The Sync plugin is off. Click to turn it on in Settings › Plugins".to_owned()),
+                            _ if !sync_on => ("Sync off".to_owned(), p.muted, "The Sync plugin is off. Click to turn it on in Settings › Sync".to_owned()),
                             // A conflict needs a decision, so it replaces the reassuring green.
                             _ if nconf > 0 => (format!("⚠ {}: review", plural(nconf, "conflict")), p.amber, "Both sides edited the same note. Click to compare and choose.".to_owned()),
                             SyncState::Off => ("Sync off".to_owned(), p.muted, "Click to set up sync".to_owned()),
@@ -4455,7 +4455,7 @@ impl Notebook {
                         if r.clicked() {
                             // One conflict opens straight into the comparison.
                             match self.conflicts().as_slice() {
-                                _ if !sync_on => self.settings = Some(Section::Plugins),
+                                _ if !sync_on => self.settings = Some(Section::Sync),
                                 [one] => self.compare = Some(one.clone()),
                                 _ => self.settings = Some(Section::Sync),
                             }
@@ -5859,9 +5859,56 @@ impl Notebook {
         });
     }
 
-    /// Settings › Devices. For now the same as the host section; it gets its own page later.
+    /// Settings › Devices: pair a phone or another computer, or serve vaults from this one.
     fn devices_section(&mut self, ui: &mut egui::Ui, result: &mut Result<()>) {
+        if self.sync_off_banner(ui) {
+            return;
+        }
+        let p = pal();
+        ui.label(egui::RichText::new("Add another device").strong());
+        ui.label(muted("Scan the QR code with Emerald on your phone, or type the code under Settings › Sync › Pair with a code. It works once, for ten minutes."));
+        ui.add_space(6.);
+        // A code comes from the server this vault syncs with, so it needs a connection that
+        // Emerald manages itself (not one set by environment variables).
+        let can_issue = sync::current(&self.vault).is_some_and(|(_, _, env)| !env);
+        if can_issue {
+            if primary(ui, "Add another device…").on_hover_text("Get a one-time code to connect a phone, laptop or other computer").clicked() {
+                self.issue_code();
+            }
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                ui.label(egui::RichText::new("A code comes from the server this vault syncs with. Connect this vault under ").small().color(p.muted));
+                if ui.add(egui::Button::new(egui::RichText::new("Sync").small().color(p.accent)).frame(false)).clicked() {
+                    self.settings = Some(Section::Sync);
+                }
+                ui.label(egui::RichText::new(", or turn on \"This computer is the server\" below.").small().color(p.muted));
+            });
+        }
+        self.issued_box(ui);
+        ui.add_space(14.);
+        ui.label(egui::RichText::new("This computer is the server").strong());
+        ui.add_space(4.);
         self.host_section(ui, result);
+    }
+
+    /// Shown on the Sync and Devices pages while the Sync plugin is off. True when it is off,
+    /// so the page has nothing else to draw.
+    fn sync_off_banner(&mut self, ui: &mut egui::Ui) -> bool {
+        if self.on(Plugin::Sync) {
+            return false;
+        }
+        let p = pal();
+        let mut on = false;
+        egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).corner_radius(8).inner_margin(12).show(ui, |ui| {
+            setting(ui, "Sync is off", "Turn the Sync plugin on to connect this vault.", |ui| {
+                toggle(ui, &mut on);
+            });
+        });
+        if on {
+            self.set_plugin(Plugin::Sync, true);
+        }
+        true
     }
 
     /// A plugin's own options page.
@@ -6106,6 +6153,13 @@ impl Notebook {
         false
     }
     fn sync_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, result: &mut Result<()>) {
+        if self.sync_off_banner(ui) {
+            return;
+        }
+        // The built-in server has its own page now; an old saved mode 2 means "pair".
+        if self.sync_mode == 2 {
+            self.sync_mode = 0;
+        }
         let p = pal();
         let current = sync::current(&self.vault);
         if let (Some((server, remote_vault, env)), false) = (&current, self.edit_server) {
@@ -6154,10 +6208,15 @@ impl Notebook {
                     self.show_log = true;
                 }
             });
-            if !env && ui.button("Add another device…").on_hover_text("Get a one-time code to connect a phone, laptop or other computer").clicked() {
-                self.issue_code();
-            }
-            self.issued_box(ui);
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.;
+                ui.label(muted("To connect a phone or another computer, open "));
+                if ui.add(egui::Button::new(egui::RichText::new("Devices").color(p.accent)).frame(false)).clicked() {
+                    self.settings = Some(Section::Devices);
+                }
+                ui.label(muted("."));
+            });
             let conflicts = self.conflicts();
             if !conflicts.is_empty() {
                 ui.add_space(10.);
@@ -6177,12 +6236,8 @@ impl Notebook {
         ui.label(egui::RichText::new("Keep this vault the same on several computers").strong());
         ui.label(muted("Your notes sync through an Emerald server that you own: this computer, or one that is always on."));
         ui.add_space(8.);
-        ui.horizontal(|ui| segmented(ui, &mut self.sync_mode, &[(0, "Pair with a code"), (2, "This computer is the server"), (1, "Address and token")]));
+        ui.horizontal(|ui| segmented(ui, &mut self.sync_mode, &[(0, "Pair with a code"), (1, "Address and token")]));
         ui.add_space(10.);
-        if self.sync_mode == 2 {
-            self.host_section(ui, result);
-            return;
-        }
         // Pairing: the address plus a one-time code; the token arrives by itself.
         if let Some(rx) = &self.pair_rx {
             if let Ok(r) = rx.try_recv() {
@@ -6235,7 +6290,7 @@ impl Notebook {
                         });
                     }
                 });
-                ui.label(egui::RichText::new("On a computer that already syncs, open Settings › Sync › Add another device. Or start the server with emerald-server --pair. A rented server shows its code in the shop.").small().color(p.muted));
+                ui.label(egui::RichText::new("On a computer that already syncs, open Settings › Devices › Add another device. Or start the server with emerald-server --pair. A rented server shows its code in the shop.").small().color(p.muted));
                 if self.edit_server && ui.button("Cancel").clicked() {
                     self.edit_server = false;
                     self.pair_code.clear();
