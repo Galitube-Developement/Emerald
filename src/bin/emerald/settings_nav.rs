@@ -89,7 +89,7 @@ impl Section {
             Self::Appearance => ("Appearance", "How Emerald looks."),
             Self::Editor => ("Editor", "How writing and reading notes behaves."),
             Self::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
-            Self::Plugins => ("Plugins", "Turn features on or off. A plugin that is off uses no memory or processor time."),
+            Self::Plugins => ("Core plugins", "Turn features on or off. A plugin that is off uses no memory or processor time."),
             Self::DailyNotes => ("Daily notes", "Options of the Daily notes plugin."),
             Self::Templates => ("Templates", "Options of the Templates plugin."),
             Self::UniqueNote => ("Unique note creator", "Options of the Unique note plugin."),

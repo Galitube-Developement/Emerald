@@ -30,7 +30,7 @@ mod plugins;
 mod m3;
 #[path = "emerald/settings_nav.rs"]
 mod settings_nav;
-use settings_nav::Section;
+use settings_nav::{shown, visible, Section, GROUPS};
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
 /// While the user stays away, sync this often to pick up changes from other computers.
@@ -310,6 +310,9 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "starred" => ico!("starred"),
         "slides" => ico!("slides"),
         "heart" => ico!("heart"),
+        "edit" => ico!("edit"),
+        "history" => ico!("history"),
+        "devices" => ico!("devices"),
         _ => ico!("panel"),
     }
 }
@@ -5276,6 +5279,10 @@ impl Notebook {
     }
 
     fn run_command(&mut self, ctx: &egui::Context, id: &str) -> Result<()> {
+        if let Some(sec) = Section::from_id(id) {
+            self.settings = Some(sec);
+            return Ok(());
+        }
         match id {
             "new" => self.new_note("")?,
             "folder" => {
@@ -5284,7 +5291,6 @@ impl Notebook {
             }
             "graph" => self.view = View::Graph,
             "daily" => self.open_daily()?,
-            "plugins" => self.settings = Some(Section::Plugins),
             "switcher" => self.open_palette(PalMode::Notes),
             "random" => self.open_random()?,
             "unique" => self.new_unique()?,
@@ -5316,8 +5322,6 @@ impl Notebook {
                     self.sync(ctx)?
                 }
             }
-            "settings" => self.settings = Some(Section::Sync),
-            "appearance" => self.settings = Some(Section::Appearance),
             "theme" => {
                 self.prefs.theme = if IS_LIGHT.load(Ordering::Relaxed) { ThemePref::Dark } else { ThemePref::Light };
                 self.save_prefs();
@@ -5329,12 +5333,8 @@ impl Notebook {
             "vault-new" => self.start_setup(SetupKind::New),
             "vault-import" => self.start_setup(SetupKind::Import),
             "vault-server" => self.start_setup(SetupKind::Server),
-            "vaults" => self.settings = Some(Section::Vaults),
-            "system" => self.settings = Some(Section::System),
-            "updates" => self.settings = Some(Section::Updates),
             "trash" => self.trash = true,
             "tour" => self.tour = Some(0),
-            "shortcuts" => self.settings = Some(Section::Shortcuts),
             "rename" => {
                 self.focus_title = true;
                 self.select_title = true;
@@ -5380,6 +5380,8 @@ impl Notebook {
             ("Toggle \"Linked from\" panel".into(), "", "links"),
             ("Sync now".into(), "", "sync"),
             ("Settings".into(), "", "settings"),
+            ("Devices (add a phone or computer)".into(), "", "devices"),
+            ("Editor settings".into(), "", "editor"),
             ("Switch light / dark theme".into(), "", "theme"),
             ("Open another vault…".into(), "", "vault"),
             ("New window".into(), "Ctrl+Shift+N", "new-window"),
@@ -5690,48 +5692,35 @@ impl Notebook {
                 // Navigation.
                 ui.scope_builder(egui::UiBuilder::new().max_rect(nav_rect.shrink2(Vec2::new(8., 12.))), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.;
-                    ui.label(egui::RichText::new("SETTINGS").size(10.5).color(p.muted).extra_letter_spacing(0.6));
-                    ui.add_space(6.);
-                    for (sec, icon, label) in [
-                        (Section::Sync, "sync", "Sync"),
-                        (Section::Hosted, "heart", "Hosted Sync"),
-                        (Section::Appearance, "theme", "Appearance"),
-                        (Section::Vaults, "folder", "Vaults"),
-                        (Section::System, "system", "System"),
-                        (Section::Updates, "update", "Updates"),
-                        (Section::Plugins, "plug", "Plugins"),
-                        (Section::Shortcuts, "keys", "Shortcuts"),
-                        (Section::About, "info", "About"),
-                    ] {
-                        let on = section == sec;
-                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), egui::Sense::click());
-                        if on || r.hovered() {
-                            ui.painter().rect_filled(rect, 4., if on { p.sel } else { p.hover });
+                    section = shown(section, |pl| self.on(pl));
+                    for (gi, (group, secs)) in GROUPS.iter().enumerate() {
+                        if gi > 0 {
+                            ui.add_space(12.);
                         }
-                        let c = if on { p.text } else { p.muted };
-                        egui::Image::new(svg(icon)).tint(if on { p.accent } else { c }).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(15.)));
-                        ui.painter().text(Pos2::new(rect.left() + 32., rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.), c);
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            section = sec;
+                        ui.label(egui::RichText::new(*group).size(10.5).color(p.muted).extra_letter_spacing(0.6));
+                        ui.add_space(6.);
+                        for &sec in secs.iter().filter(|s| visible(**s, |pl| self.on(pl))) {
+                            let sub = sec.plugin().is_some();
+                            let (indent, row) = if sub { (12., 26.) } else { (0., 28.) };
+                            let on = section == sec;
+                            let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row), egui::Sense::click());
+                            let rect = Rect::from_min_max(Pos2::new(rect.left() + indent, rect.top()), rect.max);
+                            if on || r.hovered() {
+                                ui.painter().rect_filled(rect, 4., if on { p.sel } else { p.hover });
+                            }
+                            let c = if on { p.text } else { p.muted };
+                            egui::Image::new(svg(sec.icon())).tint(if on { p.accent } else { c }).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(15.)));
+                            ui.painter().text(Pos2::new(rect.left() + 32., rect.center().y), egui::Align2::LEFT_CENTER, sec.label(), egui::FontId::proportional(13.), c);
+                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                section = sec;
+                            }
                         }
                     }
                 });
                 // Content.
                 let body = Rect::from_min_max(Pos2::new(nav_rect.right() + 1., full.top()), Pos2::new(full.left() + w, full.top() + h));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(24., 16.))), |ui| {
-                    let (title, desc) = match section {
-                        Section::Sync => ("Sync", ""),
-                        Section::Hosted => ("Hosted Sync", "Support Emerald and skip the server setup."),
-                        Section::Appearance => ("Appearance", "How Emerald and your notes look."),
-                        Section::Vaults => ("Vaults", "The folders of notes Emerald knows about."),
-                        Section::System => ("System", "How Emerald runs on this computer."),
-                        Section::Updates => ("Updates", "Which versions Emerald offers you, and when it looks for them."),
-                        Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
-                        Section::Plugins => ("Plugins", "Turn features on or off. A plugin that is off uses no memory or processor time."),
-                        Section::About => ("About", "Version and where to learn more."),
-                        // Pages the new window adds; Task 2 rewires this.
-                        _ => section.title_desc(),
-                    };
+                    let (title, desc) = section.title_desc();
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(title).size(18.).family(egui::FontFamily::Name("bold".into())).color(p.text));
@@ -5753,61 +5742,15 @@ impl Notebook {
                         match section {
                             Section::Sync => self.sync_section(ui, ctx, result),
                             Section::Hosted => self.hosted_section(ui, ctx),
-                            Section::Appearance => {
-                                setting(ui, "Theme", "Follow the system, or always use dark or light.", |ui| {
-                                    if segmented(ui, &mut self.prefs.theme, &[(ThemePref::System, "System"), (ThemePref::Dark, "Dark"), (ThemePref::Light, "Light")]) {
-                                        self.save_prefs();
-                                    }
-                                });
-                                setting(ui, "Colour", "Every colour in Emerald is made from this one, the Material 3 way.", |ui| {
-                                    // Right to left: the last choice comes first.
-                                    for a in m3::Accent::ALL.iter().rev() {
-                                        if m3::swatch(ui, *a, self.prefs.accent == *a).clicked() && self.prefs.accent != *a {
-                                            self.prefs.accent = *a;
-                                            self.save_prefs();
-                                        }
-                                    }
-                                });
-                                setting(ui, "Text size", "Zoom the whole window. Ctrl+= / Ctrl+− / Ctrl+0.", |ui| {
-                                    let z = ctx.zoom_factor();
-                                    if ui.button("Reset").clicked() {
-                                        ctx.set_zoom_factor(1.);
-                                    }
-                                    if ui.button("+").clicked() {
-                                        ctx.set_zoom_factor((z + 0.1).clamp(0.7, 2.));
-                                    }
-                                    ui.add_sized([44., 22.], egui::Label::new(format!("{:.0}%", z * 100.)));
-                                    if ui.button("−").clicked() {
-                                        ctx.set_zoom_factor((z - 0.1).clamp(0.7, 2.));
-                                    }
-                                });
-                                setting(ui, "Readable line length", "Keep notes in a comfortable column instead of the full window width.", |ui| {
-                                    let mut on = !self.prefs.full_width;
-                                    if toggle(ui, &mut on).changed() {
-                                        self.prefs.full_width = !on;
-                                        self.save_prefs();
-                                    }
-                                });
-                                setting(ui, "Preview beside the editor", "Show the rendered note next to the Markdown while you write. The button at the top of a note (or Ctrl+E) switches it too.", |ui| {
-                                    if toggle(ui, &mut self.prefs.side_preview).changed() {
-                                        self.save_prefs();
-                                    }
-                                });
-                                setting(ui, "Highlight Markdown", "Show headings, emphasis, code and links styled while you edit.", |ui| {
-                                    let mut on = !self.prefs.plain_editor;
-                                    if toggle(ui, &mut on).changed() {
-                                        self.prefs.plain_editor = !on;
-                                        self.save_prefs();
-                                    }
-                                });
-                            }
+                            Section::Appearance => self.appearance_section(ui, ctx),
+                            Section::Editor => self.editor_section(ui),
+                            Section::Devices => self.devices_section(ui, result),
+                            Section::DailyNotes | Section::Templates | Section::UniqueNote | Section::FileRecovery => self.plugin_page(ui, section),
                             Section::Vaults => self.vaults_section(ui),
                             Section::System => self.system_section(ui, result),
                             Section::Updates => self.updates_section(ui, ctx),
                             Section::About => self.about_section(ui),
-                            Section::Plugins | Section::Devices | Section::Editor | Section::DailyNotes | Section::Templates | Section::UniqueNote | Section::FileRecovery => {
-                                self.plugins_section(ui)
-                            }
+                            Section::Plugins => self.plugins_section(ui),
                             Section::Shortcuts => {
                                 for (k, d) in [
                                     ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),
@@ -5856,6 +5799,72 @@ impl Notebook {
             self.vault_infos = None;
             self.secret.clear();
             self.edit_server = false;
+        }
+    }
+
+    /// Settings › Appearance: theme, colour and text size.
+    fn appearance_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        setting(ui, "Theme", "Follow the system, or always use dark or light.", |ui| {
+            if segmented(ui, &mut self.prefs.theme, &[(ThemePref::System, "System"), (ThemePref::Dark, "Dark"), (ThemePref::Light, "Light")]) {
+                self.save_prefs();
+            }
+        });
+        setting(ui, "Colour", "Every colour in Emerald is made from this one, the Material 3 way.", |ui| {
+            // Right to left: the last choice comes first.
+            for a in m3::Accent::ALL.iter().rev() {
+                if m3::swatch(ui, *a, self.prefs.accent == *a).clicked() && self.prefs.accent != *a {
+                    self.prefs.accent = *a;
+                    self.save_prefs();
+                }
+            }
+        });
+        setting(ui, "Text size", "Zoom the whole window. Ctrl+= / Ctrl+− / Ctrl+0.", |ui| {
+            let z = ctx.zoom_factor();
+            if ui.button("Reset").clicked() {
+                ctx.set_zoom_factor(1.);
+            }
+            if ui.button("+").clicked() {
+                ctx.set_zoom_factor((z + 0.1).clamp(0.7, 2.));
+            }
+            ui.add_sized([44., 22.], egui::Label::new(format!("{:.0}%", z * 100.)));
+            if ui.button("−").clicked() {
+                ctx.set_zoom_factor((z - 0.1).clamp(0.7, 2.));
+            }
+        });
+    }
+
+    /// Settings › Editor: how notes are written and read.
+    fn editor_section(&mut self, ui: &mut egui::Ui) {
+        setting(ui, "Readable line length", "Keep notes in a comfortable column instead of the full window width.", |ui| {
+            let mut on = !self.prefs.full_width;
+            if toggle(ui, &mut on).changed() {
+                self.prefs.full_width = !on;
+                self.save_prefs();
+            }
+        });
+        setting(ui, "Preview beside the editor", "Show the rendered note next to the Markdown while you write. The button at the top of a note (or Ctrl+E) switches it too.", |ui| {
+            if toggle(ui, &mut self.prefs.side_preview).changed() {
+                self.save_prefs();
+            }
+        });
+        setting(ui, "Highlight Markdown", "Show headings, emphasis, code and links styled while you edit.", |ui| {
+            let mut on = !self.prefs.plain_editor;
+            if toggle(ui, &mut on).changed() {
+                self.prefs.plain_editor = !on;
+                self.save_prefs();
+            }
+        });
+    }
+
+    /// Settings › Devices. For now the same as the host section; it gets its own page later.
+    fn devices_section(&mut self, ui: &mut egui::Ui, result: &mut Result<()>) {
+        self.host_section(ui, result);
+    }
+
+    /// A plugin's own options page.
+    fn plugin_page(&mut self, ui: &mut egui::Ui, s: Section) {
+        if let Some(pl) = s.plugin() {
+            self.plugin_options(ui, pl);
         }
     }
 
