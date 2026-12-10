@@ -1292,6 +1292,29 @@ mark {
 .section .list > .form {
   padding: 0 24px;
 }
+.settings-group {
+  margin: 0;
+  padding: 20px 24px 4px;
+  font: 600 12px/16px var(--font);
+  letter-spacing: 0.5px;
+  color: var(--md-primary);
+}
+.settings-row .row-hint {
+  display: block;
+  font-size: 13px;
+  line-height: 18px;
+  letter-spacing: 0.25px;
+}
+.link-btn {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--md-primary);
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline;
+}
 .section h3 {
   margin: 28px 0 12px;
   font: 500 14px/20px var(--font);
