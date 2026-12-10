@@ -126,6 +126,17 @@ impl Section {
     }
 }
 
+/// The options page of a plugin, if it has one.
+pub fn page(p: Plugin) -> Option<Section> {
+    match p {
+        Plugin::DailyNotes => Some(Section::DailyNotes),
+        Plugin::Templates => Some(Section::Templates),
+        Plugin::UniqueNote => Some(Section::UniqueNote),
+        Plugin::FileRecovery => Some(Section::FileRecovery),
+        _ => None,
+    }
+}
+
 /// Whether a page is listed: a plugin's page only while that plugin is on.
 pub fn visible(s: Section, on: impl Fn(Plugin) -> bool) -> bool {
     s.plugin().map_or(true, on)
@@ -177,6 +188,22 @@ mod tests {
         }
         for p in Plugin::ALL {
             assert_eq!(p.has_options(), ALL.iter().any(|s| s.plugin() == Some(p)), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn plugin_to_page() {
+        assert_eq!(page(Plugin::DailyNotes), Some(Section::DailyNotes));
+        assert_eq!(page(Plugin::Templates), Some(Section::Templates));
+        assert_eq!(page(Plugin::UniqueNote), Some(Section::UniqueNote));
+        assert_eq!(page(Plugin::FileRecovery), Some(Section::FileRecovery));
+        assert_eq!(page(Plugin::Graph), None);
+        for p in Plugin::ALL {
+            if p.has_options() {
+                assert_eq!(page(p).and_then(Section::plugin), Some(p), "{p:?}");
+            } else {
+                assert_eq!(page(p), None, "{p:?}");
+            }
         }
     }
 

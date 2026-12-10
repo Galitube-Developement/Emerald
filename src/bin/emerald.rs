@@ -30,7 +30,7 @@ mod plugins;
 mod m3;
 #[path = "emerald/settings_nav.rs"]
 mod settings_nav;
-use settings_nav::{shown, visible, Section, GROUPS};
+use settings_nav::{page, shown, visible, Section, GROUPS};
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
 /// While the user stays away, sync this often to pick up changes from other computers.
@@ -2258,9 +2258,8 @@ struct Notebook {
     extract: Option<(String, (usize, usize))>,
     /// Naming a workspace to save.
     ws_name: Option<String>,
-    /// Settings › Plugins: the search text and the plugin whose options are open.
+    /// Settings › Core plugins: the search text.
     plugin_query: String,
-    plugin_open: Option<Plugin>,
     /// The editor widget's id, to move its cursor from outside it.
     editor_id: Option<egui::Id>,
     /// Put the editor's cursor here (a char index) the next time it shows.
@@ -2399,7 +2398,6 @@ impl Notebook {
             extract: None,
             ws_name: None,
             plugin_query: String::new(),
-            plugin_open: None,
             editor_id: None,
             cursor_to: None,
             snapped: BTreeMap::new(),
@@ -5619,7 +5617,7 @@ impl Notebook {
                     if shown.is_empty() {
                         egui::Frame::new().inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| match mode {
                             PalMode::Template => {
-                                ui.label(muted(format!("No templates in the folder \"{}\". Put notes there to use them as templates, or choose another folder in Settings › Plugins.", self.prefs.plugins.templates_folder.trim())));
+                                ui.label(muted(format!("No templates in the folder \"{}\". Put notes there to use them as templates, or choose another folder in Settings › Templates.", self.prefs.plugins.templates_folder.trim())));
                             }
                             PalMode::Merge => {
                                 ui.label(muted("No matches."));
@@ -6922,7 +6920,7 @@ impl Notebook {
                     self.doc.dirty = true;
                     self.last_edit = Some(Instant::now());
                 }
-                None => self.fail(format!("The daily note template \"{tpl}\" wasn't found. Check Settings › Plugins › Daily notes.")),
+                None => self.fail(format!("The daily note template \"{tpl}\" wasn't found. Check Settings › Daily notes.")),
             }
         }
         Ok(())
@@ -7031,7 +7029,7 @@ impl Notebook {
             if self.on(Plugin::Templates) {
                 self.open_palette(PalMode::Template);
             } else {
-                self.fail("Turn on the Templates plugin in Settings › Plugins to insert templates.");
+                self.fail("Turn on the Templates plugin in Settings › Core plugins to insert templates.");
             }
         }
     }
@@ -7348,12 +7346,11 @@ impl Notebook {
             let mut on = self.on(pl);
             let mut changed = false;
             let mut gear = false;
-            let open = self.plugin_open == Some(pl);
             setting(ui, pl.name(), pl.desc(), |ui| {
                 changed = toggle(ui, &mut on).changed();
                 if pl.has_options() {
                     ui.add_enabled_ui(on, |ui| {
-                        gear = ib(ui, "set", "Options", open).clicked();
+                        gear = ib(ui, "set", "Options", false).clicked();
                     });
                 }
             });
@@ -7361,14 +7358,9 @@ impl Notebook {
                 self.set_plugin(pl, on);
             }
             if gear {
-                self.plugin_open = if open { None } else { Some(pl) };
-            }
-            if self.plugin_open == Some(pl) && self.on(pl) {
-                egui::Frame::new().fill(p.side).corner_radius(6).inner_margin(12).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    self.plugin_options(ui, pl);
-                });
-                ui.add_space(8.);
+                if let Some(sec) = page(pl) {
+                    self.settings = Some(sec);
+                }
             }
         }
         if !any {
