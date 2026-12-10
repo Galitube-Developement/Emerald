@@ -5882,7 +5882,8 @@ impl Notebook {
                 if ui.add(egui::Button::new(egui::RichText::new("Sync").small().color(p.accent)).frame(false)).clicked() {
                     self.settings = Some(Section::Sync);
                 }
-                ui.label(egui::RichText::new(", or turn on \"This computer is the server\" below.").small().color(p.muted));
+                let hint = if self.prefs.host.is_some() { ", or press \"Sync this vault through it\" below." } else { ", or turn on \"This computer is the server\" below." };
+                ui.label(egui::RichText::new(hint).small().color(p.muted));
             });
         }
         self.issued_box(ui);
@@ -5890,6 +5891,19 @@ impl Notebook {
         ui.label(egui::RichText::new("This computer is the server").strong());
         ui.add_space(4.);
         self.host_section(ui, result);
+    }
+
+    /// A muted sentence ending in a "Devices" link to that page.
+    fn devices_link(&mut self, ui: &mut egui::Ui, before: &str) {
+        let p = pal();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.label(muted(before));
+            if ui.add(egui::Button::new(egui::RichText::new("Devices").color(p.accent)).frame(false)).clicked() {
+                self.settings = Some(Section::Devices);
+            }
+            ui.label(muted("."));
+        });
     }
 
     /// Shown on the Sync and Devices pages while the Sync plugin is off. True when it is off,
@@ -6002,16 +6016,12 @@ impl Notebook {
                     *result = Err(e);
                 }
             }
-            if ui.button("Add another device…").clicked() {
-                self.issue_code();
-            }
             if ui.button("Turn off").on_hover_text("Stop offering vaults to other devices. The shared copy stays in its folder.").clicked() {
                 self.prefs.host = None;
                 self.save_prefs();
                 self.say("The built-in server stops when you close Emerald");
             }
         });
-        self.issued_box(ui);
     }
     fn turn_on_host(&mut self) -> Result<()> {
         let folder = PathBuf::from(self.host_folder.trim());
@@ -6208,15 +6218,10 @@ impl Notebook {
                     self.show_log = true;
                 }
             });
-            ui.add_space(6.);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.;
-                ui.label(muted("To connect a phone or another computer, open "));
-                if ui.add(egui::Button::new(egui::RichText::new("Devices").color(p.accent)).frame(false)).clicked() {
-                    self.settings = Some(Section::Devices);
-                }
-                ui.label(muted("."));
-            });
+            if !*env {
+                ui.add_space(6.);
+                self.devices_link(ui, "To connect a phone or another computer, open ");
+            }
             let conflicts = self.conflicts();
             if !conflicts.is_empty() {
                 ui.add_space(10.);
@@ -6237,7 +6242,9 @@ impl Notebook {
         ui.label(muted("Your notes sync through an Emerald server that you own: this computer, or one that is always on."));
         ui.add_space(8.);
         ui.horizontal(|ui| segmented(ui, &mut self.sync_mode, &[(0, "Pair with a code"), (1, "Address and token")]));
-        ui.add_space(10.);
+        ui.add_space(4.);
+        self.devices_link(ui, "To let this computer be the server, open ");
+        ui.add_space(6.);
         // Pairing: the address plus a one-time code; the token arrives by itself.
         if let Some(rx) = &self.pair_rx {
             if let Ok(r) = rx.try_recv() {
