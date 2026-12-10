@@ -2181,7 +2181,7 @@ struct Notebook {
     secondary: bool,
     /// The version of the shared settings this window has loaded (see `store_prefs`).
     prefs_gen: u64,
-    /// The vault picker (sidebar menu, "Open a vault in a new window…") opens the picked vault in a new window.
+    /// The vault picker ("Open a vault in a new window…") opens the picked vault in a new window.
     vault_win_new: bool,
     /// The window this notebook is shown in.
     viewport: egui::ViewportId,
@@ -5394,7 +5394,7 @@ impl Notebook {
             ("Show log".into(), "", "log"),
             ("Keyboard shortcuts".into(), "", "shortcuts"),
             ("Show tour".into(), "", "tour"),
-            ("Plugins".into(), "", "plugins"),
+            ("Core plugins".into(), "", "plugins"),
         ];
         cmds.retain(|c| match c.2 {
             "daily" => self.on(Plugin::DailyNotes),
@@ -5668,6 +5668,9 @@ impl Notebook {
         let Some(mut section) = self.settings else {
             return;
         };
+        // Pages navigate to other pages (or close Settings) by setting `self.settings`;
+        // the sidebar sets the local `section`. `start` tells the two apart at the end.
+        let start = section;
         let p = pal();
         // Esc closes Settings unless a field is being typed in or a dialog sits on top of it.
         let on_top = self.compare.is_none() && !self.show_log;
@@ -5795,7 +5798,17 @@ impl Notebook {
             open = false;
         }
         // Opening a vault setup window replaces Settings.
-        self.settings = (open && self.setup.is_none()).then_some(section);
+        // A page set `self.settings` during the frame: another page wins over the sidebar's
+        // `section`; None means the page closed Settings.
+        let next = match self.settings {
+            Some(s) if s != start => s,
+            Some(_) => section,
+            None => {
+                open = false;
+                section
+            }
+        };
+        self.settings = (open && self.setup.is_none()).then_some(next);
         if !open {
             self.vault_infos = None;
             self.secret.clear();
@@ -6163,10 +6176,6 @@ impl Notebook {
     fn sync_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, result: &mut Result<()>) {
         if self.sync_off_banner(ui) {
             return;
-        }
-        // The built-in server has its own page now; an old saved mode 2 means "pair".
-        if self.sync_mode == 2 {
-            self.sync_mode = 0;
         }
         let p = pal();
         let current = sync::current(&self.vault);
@@ -7947,7 +7956,7 @@ impl Notebook {
         let title = match st.kind {
             SetupKind::New => "New vault",
             SetupKind::Import => "Import a folder",
-            SetupKind::Server => "Open a vault from the server",
+            SetupKind::Server => "Open from server",
         };
         let mut keep = true;
         let mut go = false;
