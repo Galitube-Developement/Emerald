@@ -25,6 +25,8 @@ with notes from `## Unreleased`.
 - A click outside the command palette closes it.
 - Everything you can click shows the hand cursor when you point at it.
 - Folder paths show the way your system writes them (`C:\Users\…` on Windows) and end in "…" when they are too long, instead of running past the edge of the welcome window and the vault lists. Point at one to see all of it.
+- Settings are sorted into groups: Sync, General, Preferences, Plugins and About. Pairing a phone and **This computer is the server** are under **Settings › Devices**, editor options under **Settings › Editor**, and each plugin with options has its own page.
+- Android: Settings are grouped the same way, with new **Devices** and **Editor** pages.
 
 ## 2.4.0
 

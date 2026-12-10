@@ -1,4 +1,4 @@
-// Settings: Sync, Appearance, Vaults and About, like the desktop's Settings window.
+// Settings in groups (Sync, General, Preferences, About), like the desktop's Settings window.
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
 import { api, badName, errText, PLAY, type Channel, type SyncInfo, type UpdateInfo } from "../api";
@@ -6,28 +6,41 @@ import { copy } from "../clipboard";
 import { haptic } from "../haptics";
 import { render } from "../markdown";
 import { Icon, type IconName } from "../icons";
+import { groups, LABELS, type Section } from "../settingsNav";
 import { useStore, type Theme } from "../store";
 import { roles, SEEDS, type Seed } from "../theme";
 import { useBack, useUI } from "../ui";
 import { ConnectForm, VaultChoice, type Credentials } from "./SyncSetup";
 
-type Section = "sync" | "appearance" | "vaults" | "updates" | "about";
-const ALL_SECTIONS: Array<[Section, IconName, string]> = [
-  ["sync", "cloud", "Sync"],
-  ["appearance", "theme", "Appearance"],
-  ["vaults", "vault", "Vaults"],
-  ["updates", "update", "Updates"],
-  ["about", "info", "About"],
-];
+const ICONS: Record<Section, IconName> = {
+  sync: "cloud",
+  devices: "devices",
+  vaults: "vault",
+  updates: "update",
+  appearance: "theme",
+  editor: "edit",
+  gestures: "hand",
+  about: "info",
+};
 // Google Play delivers the Play version's updates.
-const SECTIONS = ALL_SECTIONS.filter(([id]) => !(PLAY && id === "updates"));
+const GROUPED = groups(PLAY);
 
 export function Settings({ section }: { section?: Section }) {
   const s = useStore();
   const [at, setAt] = useState<Section | null>(section ?? null);
   const close = () => s.setOverlay(null);
   useBack(true, () => (at && !section ? setAt(null) : close()));
-  const title = at ? SECTIONS.find((x) => x[0] === at)![2] : "Settings";
+  const title = at ? LABELS[at] : "Settings";
+  const hints: Record<Section, string> = {
+    sync: s.sync.info ? s.sync.info.server : "Off: notes stay on this phone",
+    devices: "Add a phone or computer",
+    vaults: s.view.vaults.length === 1 ? "1 vault" : `${s.view.vaults.length} vaults`,
+    updates: `${s.view.channel} channel`,
+    appearance: `${s.settings.theme[0].toUpperCase() + s.settings.theme.slice(1)} theme, colour, text size`,
+    editor: "Line length, font",
+    gestures: "Swipes and holds",
+    about: `Emerald ${s.view.version}`,
+  };
   return (
     <div className="page">
       <header className="topbar">
@@ -42,30 +55,40 @@ export function Settings({ section }: { section?: Section }) {
       </header>
       <div className="page-body">
         {!at &&
-          SECTIONS.map(([id, icon, label]) => (
-            <button key={id} className="settings-row" onClick={() => setAt(id)}>
-              <Icon name={icon} />
-              <span>{label}</span>
-              <Icon name="chev" size={16} />
-            </button>
+          GROUPED.map(([group, ids]) => (
+            <div key={group}>
+              <h4 className="settings-group">{group}</h4>
+              {ids.map((id) => (
+                <button key={id} className="settings-row" onClick={() => setAt(id)}>
+                  <Icon name={ICONS[id]} />
+                  <span>
+                    {LABELS[id]}
+                    <small className="row-hint muted">{hints[id]}</small>
+                  </span>
+                  <Icon name="chev" size={16} />
+                </button>
+              ))}
+            </div>
           ))}
-        {at === "sync" && <SyncSection />}
+        {at === "sync" && <SyncSection go={setAt} />}
+        {at === "devices" && <DevicesSection go={setAt} />}
         {at === "appearance" && <AppearanceSection />}
         {at === "vaults" && <VaultsSection />}
         {at === "updates" && !PLAY && <UpdatesSection />}
+        {at === "editor" && <EditorSection />}
+        {at === "gestures" && <GesturesSection />}
         {at === "about" && <AboutSection />}
       </div>
     </div>
   );
 }
 
-function SyncSection() {
+function SyncSection({ go }: { go: (s: Section) => void }) {
   const s = useStore();
   const ui = useUI();
   const [info, setInfo] = useState<SyncInfo | null | undefined>(undefined);
   const [creds, setCreds] = useState<{ c: Credentials; vaults: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [code, setCode] = useState<string | null>(null);
   const load = () => api.syncInfo().then(setInfo);
   useEffect(() => void load(), []);
 
@@ -106,17 +129,13 @@ function SyncSection() {
         <button className="wide primary" onClick={() => s.syncNow()}>
           <Icon name="sync" size={18} /> Sync now
         </button>
-        <h3>Add another device</h3>
-        <p className="muted small">Make a one-time code and type it on the other device under Settings › Sync › Pair with a code. It works once, for ten minutes.</p>
-        {code ? (
-          <button className="pair-code" onClick={() => copy(code).then(() => ui.toast("Code copied"))}>
-            {code}
+        <p className="muted small">
+          To connect another device, open{" "}
+          <button className="link-btn" onClick={() => go("devices")}>
+            Devices
           </button>
-        ) : (
-          <button className="wide" onClick={() => api.syncIssueCode().then(setCode).catch(ui.error)}>
-            Make a pairing code
-          </button>
-        )}
+          .
+        </p>
         <h3>Stop syncing</h3>
         <button
           className="wide danger-outline"
@@ -148,6 +167,43 @@ function SyncSection() {
             if (vault && vault === s.vault && vaults.includes(vault)) void connect(vault, false, from);
           }}
         />
+      )}
+    </div>
+  );
+}
+
+function DevicesSection({ go }: { go: (s: Section) => void }) {
+  const ui = useUI();
+  const [info, setInfo] = useState<SyncInfo | null | undefined>(undefined);
+  const [code, setCode] = useState<string | null>(null);
+  useEffect(() => void api.syncInfo().then(setInfo), []);
+  if (info === undefined) return null;
+  // A pairing code needs the server, so this only works while the vault is synced.
+  if (!info) {
+    return (
+      <div className="section">
+        <p className="muted">
+          Devices connect through your Emerald server. Set this vault up under{" "}
+          <button className="link-btn" onClick={() => go("sync")}>
+            Sync
+          </button>{" "}
+          first.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="section">
+      <h3>Add another device</h3>
+      <p className="muted small">Make a one-time code and type it on the other device under Settings › Sync › Pair with a code. It works once, for ten minutes.</p>
+      {code ? (
+        <button className="pair-code" onClick={() => copy(code).then(() => ui.toast("Code copied"))}>
+          {code}
+        </button>
+      ) : (
+        <button className="wide" onClick={() => api.syncIssueCode().then(setCode).catch(ui.error)}>
+          Make a pairing code
+        </button>
       )}
     </div>
   );
@@ -199,6 +255,15 @@ function AppearanceSection() {
         <input type="range" min={13} max={24} value={st.textSize} onChange={(e) => s.setSettings({ textSize: Number(e.target.value) })} />
         <span style={{ fontSize: 22 }}>A</span>
       </div>
+    </div>
+  );
+}
+
+function EditorSection() {
+  const s = useStore();
+  const st = s.settings;
+  return (
+    <div className="section">
       <Toggle label="Readable line length" hint="Keep lines short on wide screens and tablets" on={st.readable} set={(v) => s.setSettings({ readable: v })} />
       <Toggle label="Monospace editor" hint="Write in a fixed-width font" on={st.monoEditor} set={(v) => s.setSettings({ monoEditor: v })} />
     </div>
@@ -436,7 +501,13 @@ function AboutSection() {
       <h2>Emerald for Android</h2>
       <p className="muted">Version {s.view.version} · preview{PLAY ? " · updates through Google Play" : ""}</p>
       <p>Your notes are plain Markdown files. They sync only with an Emerald server you run yourself. No account, no telemetry.</p>
-      <h3>Gestures</h3>
+    </div>
+  );
+}
+
+function GesturesSection() {
+  return (
+    <div className="section">
       <ul className="gestures">
         <li>Swipe in from the left edge: notes, search and tags</li>
         <li>Back in a note: the previous note you came from, then the home screen</li>

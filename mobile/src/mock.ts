@@ -131,7 +131,7 @@ export function installMock() {
         return null;
       case "plugin:event|listen":
         return 1;
-      // Scanning a QR code from a computer's Settings › Sync › Add another device.
+      // Scanning a QR code from a computer's Settings › Devices › Add another device.
       case "plugin:barcode-scanner|check_permissions":
       case "plugin:barcode-scanner|request_permissions":
         return { camera: "granted" };

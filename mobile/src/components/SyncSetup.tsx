@@ -41,7 +41,7 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
     if (text === null) return;
     const link = parsePairLink(text);
     if (!link) {
-      setProblem("That QR code isn't from Emerald. On the computer, open Settings › Sync › Add another device.");
+      setProblem("That QR code isn't from Emerald. On the computer, open Settings › Devices › Add another device.");
       return;
     }
     setServer(link.server);
@@ -107,7 +107,7 @@ export function ConnectForm({ onReady, busyLabel }: { onReady: (c: Credentials, 
         <label>
           Pairing code
           <input value={code} placeholder="K7QM-9XAT" autoCapitalize="characters" autoCorrect="off" onChange={(e) => setCode(e.target.value)} />
-          <span className="muted small">On a computer that already syncs: Settings › Sync › Add another device. Or run emerald-server --pair.</span>
+          <span className="muted small">On a computer that already syncs: Settings › Devices › Add another device. Or run emerald-server --pair.</span>
         </label>
       ) : (
         <label>
