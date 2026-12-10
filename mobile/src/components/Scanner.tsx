@@ -45,7 +45,7 @@ export function Scanner() {
       </div>
       <div className="scanner-text">
         <h2>Scan the QR code</h2>
-        <p>On your computer: Settings › Sync › Add another device</p>
+        <p>On your computer: Settings › Devices › Add another device</p>
       </div>
       <div className="scanner-frame" aria-hidden>
         <span className="corner tl" />

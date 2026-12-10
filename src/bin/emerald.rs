@@ -1680,7 +1680,7 @@ struct Prefs {
     /// Keep syncing (and serving) after the window closes, in a process without a window.
     #[serde(default = "yes")]
     background_sync: bool,
-    /// Which core plugins are on, and their options (Settings › Plugins).
+    /// Which core plugins are on, and their options (Settings › Core plugins).
     #[serde(default)]
     plugins: PluginPrefs,
 }
@@ -2181,7 +2181,7 @@ struct Notebook {
     secondary: bool,
     /// The version of the shared settings this window has loaded (see `store_prefs`).
     prefs_gen: u64,
-    /// "Your vaults" opens the picked vault in a new window.
+    /// The vault picker (sidebar menu, "Open a vault in a new window…") opens the picked vault in a new window.
     vault_win_new: bool,
     /// The window this notebook is shown in.
     viewport: egui::ViewportId,
@@ -4072,7 +4072,7 @@ impl Notebook {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
                         if opts.is_empty() {
                             ui.add_space(8.);
-                            ui.label(muted("Files, Search, Tags and Bookmarks are off. Turn them on in Settings › Plugins."));
+                            ui.label(muted("Files, Search, Tags and Bookmarks are off. Turn them on in Settings › Core plugins."));
                             return;
                         }
                         if self.side_tab == 3 {
@@ -5385,9 +5385,9 @@ impl Notebook {
             ("New window".into(), "Ctrl+Shift+N", "new-window"),
             ("Open a vault in a new window…".into(), "", "vault-window"),
             ("New vault…".into(), "", "vault-new"),
-            ("Import a folder as a vault…".into(), "", "vault-import"),
-            ("Open a vault from the server…".into(), "", "vault-server"),
-            ("Manage vaults".into(), "", "vaults"),
+            ("Import a folder…".into(), "", "vault-import"),
+            ("Open from server…".into(), "", "vault-server"),
+            ("Manage vaults…".into(), "", "vaults"),
             ("System settings (background sync, start at login)".into(), "", "system"),
             ("Update settings (stable, beta or nightly)".into(), "", "updates"),
             ("Show trash".into(), "", "trash"),
@@ -7312,7 +7312,7 @@ impl Notebook {
         });
         self.slide = if close { None } else { Some(i) };
     }
-    // ---------------- Settings › Plugins
+    // ---------------- Settings › Core plugins
     fn plugins_section(&mut self, ui: &mut egui::Ui) {
         let p = pal();
         ui.add(egui::TextEdit::singleline(&mut self.plugin_query).hint_text(muted("Search plugins…")).margin(egui::Margin::symmetric(8, 5)).desired_width(f32::INFINITY));

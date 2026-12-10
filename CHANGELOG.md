@@ -14,6 +14,11 @@ Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premad
 the next minor version with `-beta.N` or `-nightly.N` (counting from 1) (the five newest of each are kept),
 with notes from `## Unreleased`.
 
+## Unreleased
+
+- Settings are sorted into groups: Sync, General, Preferences, Plugins and About. Pairing a phone and **This computer is the server** are under **Settings › Devices**, editor options under **Settings › Editor**, and each plugin with options has its own page.
+- Android: Settings are grouped the same way, with new **Devices** and **Editor** pages.
+
 ## 2.4.1
 
 - Fixed: Emerald closed right after starting, every time, when the open note had bold or italic text with a character such as "–" in it (for example `**2026-12-06 – note**`). Should highlighting ever fail again, the note shows as plain text instead.

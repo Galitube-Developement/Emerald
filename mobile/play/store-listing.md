@@ -44,7 +44,7 @@ ORDNEN
 
 SYNCHRONISIEREN
 • Mit jedem Emerald Server, im Hauptvault oder (ab Server 2.1) in einem benannten Vault
-• Koppeln per QR-Code: am Computer unter Settings › Sync › Add another device, mit einem Einmal-Code oder mit Adresse und Token
+• Koppeln per QR-Code: am Computer unter Settings › Devices › Add another device, mit einem Einmal-Code oder mit Adresse und Token
 • Änderungen anderer Geräte kommen ohne Warten an (Emerald Server 2.2 oder neuer)
 • Bei Konflikten vergleichst du beide Fassungen Abschnitt für Abschnitt
 
@@ -98,7 +98,7 @@ ORGANISE
 
 SYNC
 • With any Emerald Server, in its main vault or (from server 2.1) a named vault
-• Pair by scanning the QR code from a computer's Settings › Sync › Add another device, with a one-time code, or with address and token
+• Pair by scanning the QR code from a computer's Settings › Devices › Add another device, with a one-time code, or with address and token
 • Changes from other devices arrive without waiting (Emerald Server 2.2 or later)
 • For conflicts, compare both versions part by part
 
