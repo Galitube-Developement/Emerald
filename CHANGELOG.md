@@ -16,6 +16,10 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+## 2.4.5
+
+- Fixed: a task whose text starts with a number, such as `- [x] 1. Buy milk`, shows in the preview as one line again, with its checkbox, instead of an empty bullet and the number on the line below. This also applies to Android.
+
 ## 2.4.2
 
 - Code blocks in the preview have their own box: the language at the top left, a **Copy** button at the top right that shows **Copied** once it worked, and long lines wrap inside the box instead of being cut off.

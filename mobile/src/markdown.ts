@@ -2,6 +2,7 @@
 // task checkboxes.
 import { Marked, type TokenizerAndRendererExtension } from "marked";
 import DOMPurify from "dompurify";
+import { escapeTaskNumbers } from "./tasknumbers";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -63,7 +64,7 @@ const md = new Marked({
 export function render(src: string): string {
   taskIndex = 0;
   // Block references (` ^k3x9qa` at a line end) are for links, not for reading.
-  const html = md.parse(src.replace(/ \^[a-z0-9]{6}$/gm, ""), { async: false }) as string;
+  const html = md.parse(escapeTaskNumbers(src.replace(/ \^[a-z0-9]{6}$/gm, "")), { async: false }) as string;
   return DOMPurify.sanitize(html, { ADD_ATTR: ["data-target", "data-tag", "data-task", "data-href", "data-heading"] });
 }
 
