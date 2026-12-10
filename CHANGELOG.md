@@ -16,6 +16,10 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+## 2.4.6
+
+- New icons everywhere, from the Lucide icon set: Settings shows a gear instead of a sun, the sidebar button shows a sidebar, Vaults a vault, Hosted Sync a cloud and Templates a template. The Android app uses the same icons.
+
 ## 2.4.5
 
 - Fixed: a task whose text starts with a number, such as `- [x] 1. Buy milk`, shows in the preview as one line again, with its checkbox, instead of an empty bullet and the number on the line below. This also applies to Android.

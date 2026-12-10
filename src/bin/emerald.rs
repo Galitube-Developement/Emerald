@@ -272,6 +272,7 @@ fn apply_theme(ctx: &egui::Context, light: bool, accent: m3::Accent) {
     ctx.set_visuals_of(egui::Theme::Light, v);
     ctx.set_theme(if light { egui::Theme::Light } else { egui::Theme::Dark });
 }
+// Icons are from Lucide (lucide.dev); assets/icons/update-icons.mjs fetches them.
 macro_rules! ico {
     ($n:literal) => {
         egui::include_image!(concat!("../../assets/icons/", $n, ".svg"))
@@ -316,6 +317,9 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "edit" => ico!("edit"),
         "history" => ico!("history"),
         "devices" => ico!("devices"),
+        "vault" => ico!("vault"),
+        "cloud" => ico!("cloud"),
+        "template" => ico!("template"),
         _ => ico!("panel"),
     }
 }
@@ -4680,7 +4684,7 @@ impl Notebook {
                 let mut close: Option<String> = None;
                 egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        if ib(ui, "files", if self.sidebar { "Hide the sidebar (Ctrl+\\)" } else { "Show the sidebar (Ctrl+\\)" }, false).clicked() {
+                        if ib(ui, "side", if self.sidebar { "Hide the sidebar (Ctrl+\\)" } else { "Show the sidebar (Ctrl+\\)" }, false).clicked() {
                             self.sidebar = !self.sidebar;
                         }
                         for tab in self.tabs.clone() {
