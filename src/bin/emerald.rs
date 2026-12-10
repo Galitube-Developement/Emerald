@@ -4392,8 +4392,8 @@ impl Notebook {
                             }
                         }
                         ui.separator();
-                        if ui.button("All vaults, new vault, import…").clicked() {
-                            self.vault_win = Some(String::new());
+                        if ui.button("Manage vaults…").clicked() {
+                            self.settings = Some(Section::Vaults);
                             ui.close_menu();
                         }
                         if ui.button("Open a vault in a new window…").clicked() {
@@ -6682,7 +6682,6 @@ impl Notebook {
         let mut keep = true;
         let mut go = false;
         let mut open_now: Option<PathBuf> = None;
-        let mut setup: Option<SetupKind> = None;
         let mut remove: Option<PathBuf> = None;
         let p = pal();
         let missing = !path.trim().is_empty() && !Path::new(path.trim()).is_dir();
@@ -6694,7 +6693,7 @@ impl Notebook {
         let (title, hint) = if new_window {
             ("Open in a new window", "Click a vault to open it in a window of its own.")
         } else {
-            ("Your vaults", "Each vault is a folder of notes. Click one to switch to it; right-click for more.")
+            ("Open a folder", "Click a vault to switch to it, or pick any folder of notes below.")
         };
         let (_, close) = dialog(ctx, "open-vault", title, 560., true, |ui| {
             ui.label(muted(hint));
@@ -6725,18 +6724,6 @@ impl Notebook {
                 }
             });
             ui.add_space(8.);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("+ New vault…").clicked() {
-                    setup = Some(SetupKind::New);
-                }
-                if ui.button("Use a folder I have…").on_hover_text("Import a folder of Markdown or Obsidian notes").clicked() {
-                    setup = Some(SetupKind::Import);
-                }
-                if ui.button("Get one from my server…").clicked() {
-                    setup = Some(SetupKind::Server);
-                }
-            });
-            ui.add_space(8.);
             ui.label(muted("Open any folder"));
             ui.horizontal(|ui| {
                 if ui.button("Browse…").clicked() {
@@ -6764,10 +6751,6 @@ impl Notebook {
             }
         });
         self.vault_infos = Some(infos);
-        if let Some(k) = setup {
-            keep = false;
-            self.start_setup(k);
-        }
         if let Some(v) = remove {
             keep = false;
             self.ask_remove_vault(v);
@@ -7685,10 +7668,16 @@ impl Notebook {
     fn vaults_section(&mut self, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new("This vault").strong());
         ui.label(muted(home_relative(&self.vault.root)));
-        match sync::current(&self.vault) {
-            Some((server, v, _)) => ui.label(muted(format!("Synced with {} on {server}", v.map(|v| format!("\"{v}\"")).unwrap_or_else(|| "the main vault".into())))),
-            None => ui.label(muted("Not synced")),
+        let (line, link) = match sync::current(&self.vault) {
+            Some((server, v, _)) => (format!("Synced with {} on {server}", v.map(|v| format!("\"{v}\"")).unwrap_or_else(|| "the main vault".into())), "Sync settings"),
+            None => ("Not synced".to_owned(), "Set up sync"),
         };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(muted(line));
+            if ui.link(link).clicked() {
+                self.settings = Some(Section::Sync);
+            }
+        });
         ui.horizontal(|ui| {
             if ui.button("Reveal in file manager").clicked() {
                 reveal(&self.vault.root);
@@ -7703,16 +7692,16 @@ impl Notebook {
         ui.add_space(10.);
         ui.label(egui::RichText::new("Add a vault").strong());
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Import a folder…").on_hover_text("Use a folder of notes from this computer and upload it to your server").clicked() {
+            if ui.button("New vault…").on_hover_text("Create an empty vault").clicked() {
+                self.start_setup(SetupKind::New);
+            }
+            if ui.button("Import a folder…").on_hover_text("Use a folder of Markdown or Obsidian notes and upload it to your server").clicked() {
                 self.start_setup(SetupKind::Import);
             }
             if ui.button("Open from server…").on_hover_text("Download a vault that is already on your server").clicked() {
                 self.start_setup(SetupKind::Server);
             }
-            if ui.button("New vault…").clicked() {
-                self.start_setup(SetupKind::New);
-            }
-            if ui.button("Open a folder…").clicked() {
+            if ui.button("Open a folder…").on_hover_text("Open any folder as a vault").clicked() {
                 self.vault_win = Some(String::new());
             }
         });
@@ -7731,6 +7720,10 @@ impl Notebook {
                 switch = Some(v.path.clone());
             }
             r.context_menu(|ui| {
+                if ui.button("Open in new window").clicked() {
+                    shell::open_window(v.path.clone(), true);
+                    ui.close_menu();
+                }
                 if ui.button("Remove or delete…").clicked() {
                     remove = Some(v.path.clone());
                     ui.close_menu();
