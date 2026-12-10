@@ -28,6 +28,9 @@ use std::{
 mod plugins;
 #[path = "emerald/m3.rs"]
 mod m3;
+#[path = "emerald/settings_nav.rs"]
+mod settings_nav;
+use settings_nav::Section;
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
 /// While the user stays away, sync this often to pick up changes from other computers.
@@ -1857,19 +1860,6 @@ enum View {
     Edit,
     Preview,
     Graph,
-}
-#[derive(Default, PartialEq, Clone, Copy)]
-enum Section {
-    #[default]
-    Sync,
-    Hosted,
-    Appearance,
-    Vaults,
-    System,
-    Updates,
-    Shortcuts,
-    Plugins,
-    About,
 }
 #[derive(PartialEq, Clone, Copy)]
 enum SetupKind {
@@ -5739,6 +5729,8 @@ impl Notebook {
                         Section::Shortcuts => ("Keyboard shortcuts", "Faster ways to do common things."),
                         Section::Plugins => ("Plugins", "Turn features on or off. A plugin that is off uses no memory or processor time."),
                         Section::About => ("About", "Version and where to learn more."),
+                        // Pages the new window adds; Task 2 rewires this.
+                        _ => section.title_desc(),
                     };
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
@@ -5813,7 +5805,9 @@ impl Notebook {
                             Section::System => self.system_section(ui, result),
                             Section::Updates => self.updates_section(ui, ctx),
                             Section::About => self.about_section(ui),
-                            Section::Plugins => self.plugins_section(ui),
+                            Section::Plugins | Section::Devices | Section::Editor | Section::DailyNotes | Section::Templates | Section::UniqueNote | Section::FileRecovery => {
+                                self.plugins_section(ui)
+                            }
                             Section::Shortcuts => {
                                 for (k, d) in [
                                     ("Ctrl+P, Ctrl+K", "Jump to a note or run a command"),
