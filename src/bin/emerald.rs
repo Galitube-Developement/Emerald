@@ -5693,29 +5693,32 @@ impl Notebook {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(nav_rect.shrink2(Vec2::new(8., 12.))), |ui| {
                     ui.spacing_mut().item_spacing.y = 2.;
                     section = shown(section, |pl| self.on(pl));
-                    for (gi, (group, secs)) in GROUPS.iter().enumerate() {
-                        if gi > 0 {
-                            ui.add_space(12.);
-                        }
-                        ui.label(egui::RichText::new(*group).size(10.5).color(p.muted).extra_letter_spacing(0.6));
-                        ui.add_space(6.);
-                        for &sec in secs.iter().filter(|s| visible(**s, |pl| self.on(pl))) {
-                            let sub = sec.plugin().is_some();
-                            let (indent, row) = if sub { (12., 26.) } else { (0., 28.) };
-                            let on = section == sec;
-                            let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row), egui::Sense::click());
-                            let rect = Rect::from_min_max(Pos2::new(rect.left() + indent, rect.top()), rect.max);
-                            if on || r.hovered() {
-                                ui.painter().rect_filled(rect, 4., if on { p.sel } else { p.hover });
+                    egui::ScrollArea::vertical().id_salt("settings-nav").auto_shrink([false, false]).show(ui, |ui| {
+                        for (gi, (group, secs)) in GROUPS.iter().enumerate() {
+                            if gi > 0 {
+                                ui.add_space(12.);
                             }
-                            let c = if on { p.text } else { p.muted };
-                            egui::Image::new(svg(sec.icon())).tint(if on { p.accent } else { c }).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(15.)));
-                            ui.painter().text(Pos2::new(rect.left() + 32., rect.center().y), egui::Align2::LEFT_CENTER, sec.label(), egui::FontId::proportional(13.), c);
-                            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                section = sec;
+                            ui.label(egui::RichText::new(*group).size(10.5).color(p.muted).extra_letter_spacing(0.6));
+                            ui.add_space(6.);
+                            for &sec in secs.iter().filter(|s| visible(**s, |pl| self.on(pl))) {
+                                let sub = sec.plugin().is_some();
+                                let (indent, row) = if sub { (12., 26.) } else { (0., 28.) };
+                                let on = section == sec;
+                                let (full_row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row), egui::Sense::hover());
+                                let rect = Rect::from_min_max(Pos2::new(full_row.left() + indent, full_row.top()), full_row.max);
+                                let r = ui.interact(rect, ui.id().with(("settings-nav", sec as u8)), egui::Sense::click());
+                                if on || r.hovered() {
+                                    ui.painter().rect_filled(rect, 4., if on { p.sel } else { p.hover });
+                                }
+                                let c = if on { p.text } else { p.muted };
+                                egui::Image::new(svg(sec.icon())).tint(if on { p.accent } else { c }).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 16., rect.center().y), Vec2::splat(15.)));
+                                ui.painter().text(Pos2::new(rect.left() + 32., rect.center().y), egui::Align2::LEFT_CENTER, sec.label(), egui::FontId::proportional(13.), c);
+                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    section = sec;
+                                }
                             }
                         }
-                    }
+                    });
                 });
                 // Content.
                 let body = Rect::from_min_max(Pos2::new(nav_rect.right() + 1., full.top()), Pos2::new(full.left() + w, full.top() + h));
