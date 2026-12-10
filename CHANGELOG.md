@@ -16,7 +16,8 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
-- Fixed: Emerald closed right after starting, every time, when the open note had bold or italic text with a character such as "–" in it (for example `**2026-12-06 – note**`). Should highlighting ever fail again, the note shows as plain text instead.
+## 2.4.2
+
 - Code blocks in the preview have their own box: the language at the top left, a **Copy** button at the top right that shows **Copied** once it worked, and long lines wrap inside the box instead of being cut off.
 - Tick tasks in the preview: clicking a checkbox there ticks or unticks it in the note.
 - Tasks in the preview show their checkbox where the bullet goes, so their text lines up with the other list items. A heading at the top of a note now starts at the same height as in the editor.
@@ -27,6 +28,10 @@ with notes from `## Unreleased`.
 - Folder paths show the way your system writes them (`C:\Users\…` on Windows) and end in "…" when they are too long, instead of running past the edge of the welcome window and the vault lists. Point at one to see all of it.
 - Settings are sorted into groups: Sync, General, Preferences, Plugins and About. Pairing a phone and **This computer is the server** are under **Settings › Devices**, editor options under **Settings › Editor**, and each plugin with options has its own page.
 - Android: Settings are grouped the same way, with new **Devices** and **Editor** pages.
+
+## 2.4.1
+
+- Fixed: Emerald closed right after starting, every time, when the open note had bold or italic text with a character such as "–" in it (for example `**2026-12-06 – note**`). Should highlighting ever fail again, the note shows as plain text instead.
 
 ## 2.4.0
 

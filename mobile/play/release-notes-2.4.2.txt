@@ -1,0 +1,14 @@
+<de-DE>
+Aufgeräumte Einstellungen:
+• Die Einstellungen sind in Gruppen sortiert: Sync, Allgemein, Darstellung und Über.
+• Neue Seite „Devices“: ein weiteres Gerät koppeln, getrennt von der Sync-Verbindung dieses Vaults.
+• Neue Seite „Editor“ für Zeilenbreite und Monospace-Schrift; Gesten haben eine eigene Seite.
+Fehler und Wünsche bitte über den Feedback-Link melden.
+</de-DE>
+<en-US>
+Tidier settings:
+• Settings are sorted into groups: Sync, General, Preferences and About.
+• New Devices page: pair another device, separate from this vault's sync connection.
+• New Editor page for line length and the monospace font; gestures have their own page.
+Please report bugs and ideas through the feedback link.
+</en-US>
