@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, onSynced, onSyncError, badName, conflictOriginal, errText, folderOf, leaf, stem, type AppView, type NoteMeta, type SyncInfo, type SyncResult, type Tree } from "./api";
 import { copy } from "./clipboard";
 import { haptic } from "./haptics";
+import type { Section } from "./settingsNav";
 import type { Seed } from "./theme";
 import { useUI } from "./ui";
 
@@ -26,7 +27,7 @@ export type Tab = "home" | "notes" | "search" | "more";
 export type Overlay =
   | { kind: "palette" }
   | { kind: "graph" }
-  | { kind: "settings"; section?: "sync" | "appearance" | "vaults" | "updates" | "about" }
+  | { kind: "settings"; section?: Section }
   | { kind: "trash" }
   | { kind: "compare"; copy: string }
   | { kind: "links" }

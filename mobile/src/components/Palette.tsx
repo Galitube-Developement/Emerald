@@ -31,6 +31,7 @@ export function Palette() {
     { icon: "trash", label: "Trash", run: () => s.setOverlay({ kind: "trash" }) },
     { icon: "vault", label: "Switch vault", run: () => s.setOverlay({ kind: "settings", section: "vaults" }) },
     { icon: "cloud", label: "Sync settings", run: () => s.setOverlay({ kind: "settings", section: "sync" }) },
+    { icon: "devices", label: "Devices", run: () => s.setOverlay({ kind: "settings", section: "devices" }) },
     { icon: "theme", label: "Appearance", run: () => s.setOverlay({ kind: "settings", section: "appearance" }) },
     { icon: "theme", label: "Dark theme", run: () => s.setSettings({ theme: "dark" }) },
     { icon: "theme", label: "Light theme", run: () => s.setSettings({ theme: "light" }) },

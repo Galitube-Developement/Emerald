@@ -1,4 +1,4 @@
-//! Core plugins: features the user switches on or off in Settings › Plugins.
+//! Core plugins: features the user switches on or off in Settings › Core plugins.
 //!
 //! A plugin that is off costs nothing: the app skips its code, keeps none of its data in
 //! memory and starts no threads for it. Everything here is plain text work on the open

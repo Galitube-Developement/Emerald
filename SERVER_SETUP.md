@@ -2,7 +2,7 @@
 
 Emerald Server stores your vaults as ordinary files in a folder you choose. Install the server package on a computer with persistent storage. Install Emerald Client on each device that will edit the vault.
 
-> **Only syncing at home?** You may not need this guide. In Emerald, open **Settings › Sync › This computer is the server** on the computer you use most. Emerald then serves your vaults to your other devices on the same network while it is open, and **Add another device** shows the address and a one-time code to type on the next device. Use the standalone server below when you want to sync from anywhere, or from a machine that is always on.
+> **Only syncing at home?** You may not need this guide. In Emerald, open **Settings › Devices › This computer is the server** on the computer you use most. Emerald then serves your vaults to your other devices on the same network while it is open, and **Add another device** shows the address and a one-time code to type on the next device. Use the standalone server below when you want to sync from anywhere, or from a machine that is always on.
 
 ## Install from a terminal (headless servers, SSH)
 
@@ -215,7 +215,7 @@ emerald-server --folder "/path/to/server-vault" --pair --public-url https://note
 
 The QR code holds the address and the one-time code, never the token.
 
-On the new device, open **Settings › Sync › Pair with a code**, enter the server's address and the code, and press **Pair**. Emerald receives the token from the server, lists its vaults, and you press **Connect**. A device that already syncs can make more codes at any time with **Settings › Sync › Add another device**, which also shows the code as a QR code for phones. Each code works once and expires after ten minutes; after ten wrong codes in a minute the server stops accepting codes for a minute. Pairing hands the device the server token, so it has the same access as any other client.
+On the new device, open **Settings › Sync › Pair with a code**, enter the server's address and the code, and press **Pair**. Emerald receives the token from the server, lists its vaults, and you press **Connect**. A device that already syncs can make more codes at any time with **Settings › Devices › Add another device**, which also shows the code as a QR code for phones. Each code works once and expires after ten minutes; after ten wrong codes in a minute the server stops accepting codes for a minute. Pairing hands the device the server token, so it has the same access as any other client.
 
 ## 3. Connect over a network
 

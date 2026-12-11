@@ -1,6 +1,6 @@
 [package]
 name = "emerald"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 license = "MIT"
 authors = ["Galitube Productions"]
@@ -58,3 +58,9 @@ rqrr = "0.9"
 
 [build-dependencies]
 winresource = "0.1"
+
+# A copy of egui_commonmark 0.20.0 with two changes for the preview (see vendor/egui_commonmark/EMERALD.md):
+# a task item shows its checkbox where the bullet goes, and a heading at the very top gets no
+# blank line above it, so the preview lines up with the editor.
+[patch.crates-io]
+egui_commonmark = { path = "vendor/egui_commonmark" }

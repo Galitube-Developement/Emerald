@@ -311,7 +311,7 @@ function MoreScreen() {
       {row("trash", "Trash", "Deleted notes, ready to restore", () => s.setOverlay({ kind: "trash" }))}
       {row("vault", "Switch vault", `Now: ${s.vault}`, () => setVaultMenu(true))}
       {row("cloud", "Sync", s.sync.info ? s.sync.info.server : "Off: notes stay on this phone", () => s.setOverlay({ kind: "settings", section: "sync" }))}
-      {row("settings", "Settings", "Appearance, vaults, updates", () => s.setOverlay({ kind: "settings" }))}
+      {row("settings", "Settings", "Sync, vaults, appearance", () => s.setOverlay({ kind: "settings" }))}
       <SyncStatus />
       {vaultMenu && <VaultMenu onClose={() => setVaultMenu(false)} />}
     </div>
