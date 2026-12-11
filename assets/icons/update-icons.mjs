@@ -53,6 +53,7 @@ const icons = {
   history: "history",
   devices: "monitor-smartphone",
   template: "layout-template",
+  lab: "flask-conical",
 };
 // Drawn filled instead of as an outline.
 const filled = new Set(["starred"]);

@@ -30,6 +30,8 @@ mod plugins;
 mod m3;
 #[path = "emerald/settings_nav.rs"]
 mod settings_nav;
+#[path = "emerald/ai.rs"]
+mod ai;
 use settings_nav::{page, shown, visible, Section, GROUPS};
 /// How long the user must stop typing or clicking before the open note is saved and synced.
 const PAUSE: Duration = Duration::from_secs(3);
@@ -320,6 +322,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "vault" => ico!("vault"),
         "cloud" => ico!("cloud"),
         "template" => ico!("template"),
+        "lab" => ico!("lab"),
         _ => ico!("panel"),
     }
 }
@@ -354,9 +357,13 @@ fn logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 /// A list row in the M3 navigation style: the full width of the list, a pill-shaped state
 /// layer on hover and the secondary container when it is the open note.
 fn nav_row(ui: &mut egui::Ui, selected: bool, text: &str) -> egui::Response {
+    nav_row_sense(ui, selected, text, egui::Sense::click())
+}
+/// [`nav_row`] that can also be dragged (file tree rows).
+fn nav_row_sense(ui: &mut egui::Ui, selected: bool, text: &str, sense: egui::Sense) -> egui::Response {
     let p = pal();
     let w = ui.available_width();
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 24.), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 24.), sense);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
             Some(if r.hovered() { m3::over(p.sel, p.on_sel, 0.08) } else { p.sel })
@@ -1556,6 +1563,17 @@ fn reveal(path: &Path) {
 mod tests {
     use super::*;
     #[test]
+    fn drops_in_the_file_tree() {
+        assert!(can_drop("Inbox.md", "Projects/"));
+        assert!(!can_drop("Projects/Plan.md", "Projects/"), "already there");
+        assert!(can_drop("Projects/Plan.md", ""));
+        assert!(!can_drop("Inbox.md", ""), "already at the top");
+        assert!(can_drop("Projects/", "Archive/"));
+        assert!(!can_drop("Projects/", "Projects/"), "not into itself");
+        assert!(!can_drop("Projects/", "Projects/2026/"), "not into its own folder");
+        assert!(!can_drop("Archive/Projects/", "Archive/"));
+    }
+    #[test]
     fn front_matter_is_left_out_of_the_preview() {
         assert_eq!(strip_front_matter("---\ntitle: A\ntype: b\n---\n# A\n"), "# A\n");
         assert_eq!(strip_front_matter("---\r\ntitle: A\r\n---\r\nText"), "Text");
@@ -1847,6 +1865,9 @@ struct Prefs {
     /// Which core plugins are on, and their options (Settings › Core plugins).
     #[serde(default)]
     plugins: PluginPrefs,
+    /// The AI connection (Settings › Experimental); `None` is off.
+    #[serde(default)]
+    mcp: Option<ai::McpPrefs>,
 }
 fn yes() -> bool {
     true
@@ -2136,6 +2157,21 @@ enum Act {
     Reveal(String),
     /// Open an attachment (image, PDF…) in the system's own app.
     OpenFile(String),
+    /// Move a note, or a folder (ending in `/`), into a folder (`""` is the top level).
+    MoveTo(String, String),
+    /// Ask the sync server for a read-only web link to a note.
+    Share(String),
+}
+/// What is being dragged in the file tree: a note, or a folder ending in `/`.
+struct Dragged(String);
+/// Whether `item` (a note, or a folder ending in `/`) can be dropped into `folder`: not
+/// where it already is, and a folder not into itself or one of its own folders.
+fn can_drop(item: &str, folder: &str) -> bool {
+    folder_of(item.trim_end_matches('/')) != folder && !(item.ends_with('/') && folder.starts_with(item))
+}
+/// Highlight a drop target in the file tree.
+fn drop_mark(ui: &egui::Ui, rect: Rect) {
+    ui.painter().rect_stroke(rect.expand(1.), 10., egui::Stroke::new(1.5_f32, pal().accent), egui::StrokeKind::Inside);
 }
 
 #[derive(Default)]
@@ -2208,9 +2244,19 @@ impl Tree {
                 .show_header(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 5.;
                     ui.add(egui::Image::new(svg("dir")).tint(p.muted).fit_to_exact_size(Vec2::splat(14.)));
-                    ui.add(egui::Label::new(egui::RichText::new(d).color(p.text)).selectable(false).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+                    ui.add(egui::Label::new(egui::RichText::new(d).color(p.text)).selectable(false).sense(egui::Sense::click_and_drag())).on_hover_cursor(egui::CursorIcon::PointingHand)
                 })
                 .body(|ui| t.show(ui, &full, cur, act, sort, times, closed));
+            header.inner.dnd_set_drag_payload(Dragged(full.clone()));
+            let row = header.response.rect.union(toggle.rect);
+            if header.response.dnd_hover_payload::<Dragged>().is_some_and(|d| can_drop(&d.0, &full)) {
+                drop_mark(ui, row);
+            }
+            if let Some(d) = header.response.dnd_release_payload::<Dragged>() {
+                if can_drop(&d.0, &full) {
+                    *act = Some(Act::MoveTo(d.0.clone(), full.clone()));
+                }
+            }
             if toggle.clicked() || header.inner.clicked() {
                 if open {
                     closed.insert(full.clone());
@@ -2227,6 +2273,10 @@ impl Tree {
                     *act = Some(Act::RenameFolder(full.clone()));
                     ui.close_menu();
                 }
+                if ui.button("Move folder…").clicked() {
+                    *act = Some(Act::Move(full.clone()));
+                    ui.close_menu();
+                }
                 if ui.button("Reveal in file manager").clicked() {
                     *act = Some(Act::Reveal(full.clone()));
                     ui.close_menu();
@@ -2234,9 +2284,19 @@ impl Tree {
             });
         }
         for ((full, name), _) in files {
-            let r = nav_row(ui, full == cur, name);
+            let r = nav_row_sense(ui, full == cur, name, egui::Sense::click_and_drag());
             if r.clicked() {
                 *act = Some(Act::Open(full.clone()))
+            }
+            r.dnd_set_drag_payload(Dragged(full.clone()));
+            let into = folder_of(full);
+            if r.dnd_hover_payload::<Dragged>().is_some_and(|d| can_drop(&d.0, into)) && !into.is_empty() {
+                drop_mark(ui, r.rect);
+            }
+            if let Some(d) = r.dnd_release_payload::<Dragged>() {
+                if can_drop(&d.0, into) && !into.is_empty() {
+                    *act = Some(Act::MoveTo(d.0.clone(), into.to_owned()));
+                }
             }
             r.context_menu(|ui| {
                 let mut pick = |ui: &mut egui::Ui, label: &str, a: Act| {
@@ -2249,6 +2309,7 @@ impl Tree {
                 pick(ui, "Rename…", Act::Rename(full.clone()));
                 pick(ui, "Move to folder…", Act::Move(full.clone()));
                 pick(ui, "Duplicate", Act::Duplicate(full.clone()));
+                pick(ui, "Share link…", Act::Share(full.clone()));
                 if ui.button("Copy link").clicked() {
                     ui.ctx().copy_text(format!("[[{}]]", stem(full)));
                     ui.close_menu();
@@ -2290,6 +2351,7 @@ struct Notebook {
     folder_err: Option<String>,
     // prompts
     move_win: Option<(String, String)>,
+    share_win: Option<ShareWin>,
     folder_rename: Option<(String, String)>,
     confirm_delete: Option<String>,
     // editor
@@ -2471,6 +2533,7 @@ impl Notebook {
             new_folder: None,
             folder_err: None,
             move_win: None,
+            share_win: None,
             folder_rename: None,
             confirm_delete: None,
             title: String::new(),
@@ -2605,6 +2668,11 @@ impl Notebook {
             if let Err(e) = start_host(&h) {
                 app.log_line(format!("built-in server: {e:#}"));
                 app.fail(format!("The built-in server couldn't start: {e}"));
+            }
+        }
+        if let Some(m) = app.prefs.mcp.clone() {
+            if let Err(e) = ai::start(&m) {
+                app.log_line(format!("AI connection: {e:#}"));
             }
         }
         app.saved_session = app.session();
@@ -3590,6 +3658,8 @@ impl Notebook {
             None => n.to_owned(),
         };
         self.tabs = self.tabs.iter().map(|t| remap(t)).collect();
+        self.recent = self.recent.iter().map(|t| remap(t)).collect();
+        self.bookmarks = self.bookmarks.iter().map(|t| remap(t)).collect();
         self.closed = self.closed.iter().map(|f| remap(f)).collect();
         if !self.doc.name.is_empty() {
             self.doc.name = remap(&self.doc.name);
@@ -3918,6 +3988,7 @@ impl Notebook {
         }
         self.watch(ctx);
         self.updates(ctx);
+        self.ai_bridge(ctx);
         if self.remote_rx.as_ref().is_some_and(|rx| rx.try_iter().count() > 0) && self.sync_state != SyncState::Off && self.on(Plugin::Sync) {
             // Another client changed the server vault: fetch it now, even mid-typing.
             self.sync_wanted = true;
@@ -4327,6 +4398,7 @@ impl Notebook {
                                 self.closed.retain(|f| all.contains(f));
                             }
                             tree.show(ui, "", &self.doc.name, &mut act, self.sort, &self.times, &mut self.closed);
+                            tree_drop_zone(ui, &mut act);
                             return;
                         }
                         let mut hits = 0;
@@ -5061,7 +5133,7 @@ impl Notebook {
                     self.focus_editor = false;
                 }),
                 Act::Move(n) => {
-                    self.move_win = Some((n.clone(), folder_of(&n).trim_end_matches('/').to_owned()));
+                    self.move_win = Some((n.clone(), folder_of(n.trim_end_matches('/')).trim_end_matches('/').to_owned()));
                     Ok(())
                 }
                 Act::Duplicate(n) => self.duplicate(&n),
@@ -5074,6 +5146,8 @@ impl Notebook {
                     self.folder_rename = Some((f.clone(), f.trim_end_matches('/').to_owned()));
                     Ok(())
                 }
+                Act::MoveTo(item, folder) => self.move_item(&item, &folder),
+                Act::Share(n) => self.start_share(n),
                 Act::Reveal(n) => target(&self.vault.root, n.trim_end_matches('/')).map(|p| reveal(&p)),
                 Act::OpenFile(n) => match target(&self.vault.root, &n) {
                     Ok(p) if p.is_file() => {
@@ -5094,6 +5168,7 @@ impl Notebook {
         self.prompts(ctx, &mut result, &backlinks);
         self.trash_window(ctx, &mut result);
         self.compare_window(ctx, &mut result);
+        self.share_window(ctx, &mut result);
         self.undo_toast(ctx, &mut result);
         self.vault_window(ctx);
         self.update_window(ctx);
@@ -5123,6 +5198,340 @@ impl Notebook {
     }
 }
 
+/// Under the file tree while something is dragged: drop here to move it to the top level.
+/// Also draws the name of what is dragged beside the pointer.
+fn tree_drop_zone(ui: &mut egui::Ui, act: &mut Option<Act>) {
+    let ctx = ui.ctx().clone();
+    let Some(d) = egui::DragAndDrop::payload::<Dragged>(&ctx) else { return };
+    let p = pal();
+    if let Some(pos) = ctx.pointer_interact_pos() {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tree-drag")));
+        let name = d.0.trim_end_matches('/').rsplit('/').next().unwrap_or(&d.0).trim_end_matches(".md").to_owned();
+        let galley = painter.layout_no_wrap(name, egui::FontId::proportional(13.), p.on_sel);
+        let rect = Rect::from_min_size(pos + Vec2::new(14., 10.), galley.size() + Vec2::new(18., 10.));
+        painter.rect_filled(rect, 10., p.sel);
+        painter.galley(rect.min + Vec2::new(9., 5.), galley, p.on_sel);
+    }
+    if !can_drop(&d.0, "") {
+        return;
+    }
+    ui.add_space(6.);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.), egui::Sense::hover());
+    let over = r.dnd_hover_payload::<Dragged>().is_some();
+    ui.painter().rect_stroke(rect, 10., egui::Stroke::new(1.5_f32, if over { p.accent } else { p.muted }), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "Drop here for the top level", egui::FontId::proportional(13.), if over { p.accent } else { p.muted });
+    if let Some(d) = r.dnd_release_payload::<Dragged>() {
+        *act = Some(Act::MoveTo(d.0.clone(), String::new()));
+    }
+}
+/// The "Share link" window of one note.
+struct ShareWin {
+    note: String,
+    state: ShareState,
+}
+enum ShareState {
+    /// Waiting for the server.
+    Asking(mpsc::Receiver<Result<String>>, bool),
+    /// The server didn't have the note yet: a sync pass runs, then we ask again.
+    Syncing,
+    Ready(String),
+    Stopping(mpsc::Receiver<Result<()>>),
+    Failed(String),
+}
+fn open_link(url: &str) {
+    let opener = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(opener).arg(url).spawn();
+}
+impl Notebook {
+    /// Move a note, or a folder ending in `/`, into `into` (a folder ending in `/`, or `""`
+    /// for the top level), on disk. Sync then moves it on the server too.
+    fn move_item(&mut self, item: &str, into: &str) -> Result<()> {
+        if item.ends_with('/') {
+            let name = item.trim_end_matches('/').rsplit('/').next().unwrap_or(item);
+            ensure!(!(into.starts_with(item)), "A folder can't go into itself");
+            let to = format!("{into}{name}");
+            if format!("{to}/") == item {
+                return Ok(());
+            }
+            self.rename_folder(item, &to)?;
+            self.say(format!("Moved folder {name} to {}", if into.is_empty() { "the top level" } else { into.trim_end_matches('/') }));
+            return Ok(());
+        }
+        let to = format!("{into}{}", item.rsplit('/').next().unwrap_or(item));
+        if to == item {
+            return Ok(());
+        }
+        ensure!(!self.notes.contains_key(&to) && !target(&self.vault.root, &to)?.exists(), "\"{}\" already has a note called \"{}\"", if into.is_empty() { "The top level" } else { into.trim_end_matches('/') }, leaf(item));
+        if self.doc.name == item {
+            self.rename_to(to.clone())?;
+        } else {
+            self.save()?;
+            let src = target(&self.vault.root, item)?;
+            let dst = target(&self.vault.root, &to)?;
+            if let Some(p) = dst.parent() {
+                fs::create_dir_all(p)?;
+            }
+            fs::rename(src, dst)?;
+            if let Some(t) = self.notes.remove(item) {
+                self.notes.insert(to.clone(), t);
+            }
+            if let Some(t) = self.times.remove(item) {
+                self.times.insert(to.clone(), t);
+            }
+            for t in self.tabs.iter_mut().chain(self.recent.iter_mut()).chain(self.bookmarks.iter_mut()) {
+                if t == item {
+                    *t = to.clone()
+                }
+            }
+        }
+        self.refresh()?;
+        self.say(format!("Moved {} to {}", leaf(item), if into.is_empty() { "the top level" } else { into.trim_end_matches('/') }));
+        Ok(())
+    }
+    /// Ask the server for a share link; the window shows how it goes.
+    fn start_share(&mut self, note: String) -> Result<()> {
+        ensure!(self.on(Plugin::Sync), "Turn on the Sync plugin to share notes (Settings › Core plugins)");
+        ensure!(sync::connection(&self.vault).is_some(), "Share links come from your Emerald server. Connect this vault to one first (Settings › Sync)");
+        self.save()?;
+        let rx = self.ask_share(&note);
+        self.share_win = Some(ShareWin { note, state: ShareState::Asking(rx, true) });
+        Ok(())
+    }
+    fn ask_share(&self, note: &str) -> mpsc::Receiver<Result<String>> {
+        let (tx, rx) = mpsc::channel();
+        let c = sync::connection(&self.vault);
+        let note = note.to_owned();
+        std::thread::spawn(move || {
+            let r = match c {
+                Some(c) => sync::share(&c, &note),
+                None => Err(anyhow::anyhow!("This vault isn't connected to a server")),
+            };
+            let _ = tx.send(r);
+        });
+        rx
+    }
+    fn share_window(&mut self, ctx: &egui::Context, result: &mut Result<()>) {
+        let Some(mut w) = self.share_win.take() else { return };
+        let p = pal();
+        // Move the state along.
+        let next = match &w.state {
+            ShareState::Asking(rx, first) => match rx.try_recv() {
+                Ok(Ok(link)) => Some(ShareState::Ready(link)),
+                // The server doesn't have the note yet: sync once, then ask again.
+                Ok(Err(e)) if *first && e.to_string().contains("Sync, then try again") => {
+                    if let Err(e) = self.sync(ctx) {
+                        *result = Err(e);
+                    }
+                    Some(ShareState::Syncing)
+                }
+                Ok(Err(e)) => Some(ShareState::Failed(friendly(&e))),
+                Err(_) => None,
+            },
+            ShareState::Syncing if !self.busy() && !self.sync_wanted => Some(ShareState::Asking(self.ask_share(&w.note), false)),
+            ShareState::Stopping(rx) => match rx.try_recv() {
+                Ok(Ok(())) => {
+                    self.say(format!("Stopped sharing {}", leaf(&w.note)));
+                    return;
+                }
+                Ok(Err(e)) => Some(ShareState::Failed(friendly(&e))),
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        if let Some(n) = next {
+            w.state = n;
+        }
+        if matches!(w.state, ShareState::Asking(..) | ShareState::Syncing | ShareState::Stopping(_)) {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let mut keep = true;
+        let mut stop = None;
+        let (_, close) = dialog(ctx, "share", "Share link", 480., true, |ui| {
+            ui.label(format!("Anyone with the link can read \"{}\" in a web browser, without an account or the app. They can't change it.", leaf(&w.note)));
+            ui.add_space(8.);
+            match &w.state {
+                ShareState::Asking(..) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(muted("Asking your server for a link…"));
+                    });
+                }
+                ShareState::Syncing => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(muted("Syncing the note to your server first…"));
+                    });
+                }
+                ShareState::Stopping(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(muted("Turning the link off…"));
+                    });
+                }
+                ShareState::Failed(e) => {
+                    ui.label(egui::RichText::new(e.as_str()).color(p.red));
+                }
+                ShareState::Ready(link) => {
+                    let mut shown = link.clone();
+                    ui.add(egui::TextEdit::singleline(&mut shown).desired_width(f32::INFINITY));
+                    ui.add_space(4.);
+                    let host = link.split("://").nth(1).unwrap_or("").split(['/', ':']).next().unwrap_or("");
+                    if matches!(host, "127.0.0.1" | "localhost") || sync::is_home_network(host) {
+                        ui.label(egui::RichText::new("Your server is on this computer or your home network, so the link only works there.").small().color(p.muted));
+                    }
+                    ui.label(egui::RichText::new("The page always shows the version on your server. Moving or renaming the note turns the link off; share it again for a new one.").small().color(p.muted));
+                    ui.add_space(8.);
+                    ui.horizontal(|ui| {
+                        if primary(ui, "Copy link").clicked() {
+                            ui.ctx().copy_text(link.clone());
+                            self.say("Link copied");
+                        }
+                        if ui.button("Open in browser").clicked() {
+                            open_link(link);
+                        }
+                        if ui.button(egui::RichText::new("Stop sharing").color(p.red)).clicked() {
+                            stop = link.rsplit('/').next().map(str::to_owned);
+                        }
+                    });
+                }
+            }
+            ui.add_space(6.);
+            if ui.button("Close").clicked() {
+                keep = false;
+            }
+        });
+        if let Some(id) = stop {
+            let (tx, rx) = mpsc::channel();
+            let c = sync::connection(&self.vault);
+            std::thread::spawn(move || {
+                let _ = tx.send(c.ok_or_else(|| anyhow::anyhow!("This vault isn't connected to a server")).and_then(|c| sync::unshare(&c, &id)));
+            });
+            w.state = ShareState::Stopping(rx);
+        }
+        if keep && !close {
+            self.share_win = Some(w);
+        }
+    }
+    /// Tell the AI connection which vault and note this window shows, and open the notes
+    /// an assistant asked to show.
+    fn ai_bridge(&mut self, ctx: &egui::Context) {
+        let Some(s) = ai::session() else { return };
+        let focused = ctx.input(|i| i.focused);
+        let mine = s.vault.lock().unwrap().as_deref() == Some(self.vault.root.as_path());
+        if focused || s.vault.lock().unwrap().is_none() {
+            if !mine {
+                *s.vault.lock().unwrap() = Some(self.vault.root.clone());
+                let c = ctx.clone();
+                *s.wake.lock().unwrap() = Some(Box::new(move || shell::wake(&c)));
+            }
+            let open = (!self.doc.name.is_empty()).then(|| self.doc.name.clone());
+            let mut slot = s.open.lock().unwrap();
+            if *slot != open {
+                *slot = open;
+            }
+        }
+        if !mine {
+            return;
+        }
+        let show = std::mem::take(&mut *s.show.lock().unwrap());
+        if let Some(n) = show.last() {
+            let r = self.refresh().and_then(|_| if self.doc.name == *n { Ok(()) } else { self.open(n.clone()) });
+            if let Err(e) = r {
+                self.fail(e);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+    /// Settings › Experimental.
+    fn experimental_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, result: &mut Result<()>) {
+        let p = pal();
+        ui.label(egui::RichText::new("These features are new and may still change.").small().color(p.muted));
+        ui.add_space(8.);
+        let mut on = self.prefs.mcp.is_some();
+        setting(
+            ui,
+            "AI connection (MCP)",
+            "Let AI assistants on this computer (Claude, Codex, Cursor and other MCP apps) read and change the notes of the vault open in Emerald, and see which note you have open, while Emerald runs.",
+            |ui| {
+                if toggle(ui, &mut on).changed() {
+                    if on {
+                        let m = ai::McpPrefs::default();
+                        if let Err(e) = ai::start(&m) {
+                            *result = Err(e);
+                        }
+                        self.prefs.mcp = Some(m);
+                    } else {
+                        ai::stop();
+                        self.prefs.mcp = None;
+                    }
+                    self.save_prefs();
+                }
+            },
+        );
+        let Some(mut m) = self.prefs.mcp.clone() else { return };
+        let url = format!("http://127.0.0.1:{}{}", m.port, emerald::mcp::PATH);
+        if ai::port() == Some(m.port) {
+            ui.label(egui::RichText::new(format!("Running at {url}")).color(p.accent));
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Not running. The port may be in use by another program.").color(p.red));
+                if ui.button("Try again").clicked() {
+                    if let Err(e) = ai::start(&m) {
+                        *result = Err(e);
+                    }
+                }
+            });
+        }
+        ui.add_space(8.);
+        ui.label("Copy the prompt and paste it into a chat with your AI assistant. It says how to connect and what the assistant can do.");
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            if primary(ui, "Copy prompt for your AI").clicked() {
+                ctx.copy_text(emerald::mcp::setup_prompt(m.port, &m.token));
+                self.say("Prompt copied. Paste it into your AI assistant.");
+            }
+            if ui.button("Copy token").clicked() {
+                ctx.copy_text(m.token.clone());
+                self.say("Token copied");
+            }
+            if ui.button("New token").on_hover_text("The old token stops working; connected assistants need the new prompt.").clicked() {
+                m.token = emerald::mcp::new_token();
+                if let Err(e) = ai::start(&m) {
+                    *result = Err(e);
+                }
+                self.prefs.mcp = Some(m.clone());
+                self.save_prefs();
+                self.say("New token made. Give your assistant the new prompt.");
+            }
+        });
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.label("Port");
+            let mut port = m.port;
+            let r = ui.add(egui::DragValue::new(&mut port).range(1024..=65535));
+            if r.changed() {
+                m.port = port;
+            }
+            if (r.lost_focus() || r.drag_stopped()) && self.prefs.mcp.as_ref().is_some_and(|o| o.port != m.port) {
+                if let Err(e) = ai::start(&m) {
+                    *result = Err(e);
+                }
+                self.prefs.mcp = Some(m.clone());
+                self.save_prefs();
+            } else if r.changed() {
+                self.prefs.mcp = Some(m.clone());
+            }
+        });
+        ui.add_space(8.);
+        ui.label(egui::RichText::new("Only programs on this computer can reach it, and only with the token. Anyone with the token can read and change your notes while Emerald is open, so keep it private. Notes an assistant deletes go to the Trash.").small().color(p.muted));
+    }
+}
 /// The system's hand cursor over everything that reacts to a click (buttons, rows, tabs,
 /// cards, checkboxes), not only over the widgets that ask for it themselves. Text fields keep
 /// their I-beam and things that are dragged keep the arrow.
@@ -6004,6 +6413,7 @@ impl Notebook {
                             Section::Vaults => self.vaults_section(ui),
                             Section::System => self.system_section(ui, result),
                             Section::Updates => self.updates_section(ui, ctx),
+                            Section::Experimental => self.experimental_section(ui, ctx, result),
                             Section::About => self.about_section(ui),
                             Section::Plugins => self.plugins_section(ui),
                             Section::Shortcuts => {
@@ -6674,22 +7084,30 @@ impl Notebook {
         if let Some((note, mut folder)) = self.move_win.take() {
             let mut keep = true;
             let mut go = false;
-            let (_, close) = dialog(ctx, "move", "Move note", 420., true, |ui| {
-                ui.label(format!("Move \"{}\" to folder", leaf(&note)));
-                let r = ui.add(egui::TextEdit::singleline(&mut folder).hint_text(muted("Folder, e.g. Projects/2026 (empty = top level)")).desired_width(320.));
+            let is_folder = note.ends_with('/');
+            let name = if is_folder { note.trim_end_matches('/').rsplit('/').next().unwrap_or(&note).to_owned() } else { leaf(&note).to_owned() };
+            let mut folders: Vec<String> = self.folders.iter().filter(|f| can_drop(&note, f)).map(|f| f.trim_end_matches('/').to_owned()).collect();
+            folders.sort_by_key(|f| f.to_lowercase());
+            let (_, close) = dialog(ctx, "move", if is_folder { "Move folder" } else { "Move note" }, 440., true, |ui| {
+                ui.label(format!("Move \"{name}\" to folder"));
+                let r = ui.add(egui::TextEdit::singleline(&mut folder).hint_text(muted("Folder, e.g. Projects/2026 (empty = top level)")).desired_width(340.));
                 r.request_focus();
                 go = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let mut folders: Vec<&str> = self.notes.keys().map(|n| folder_of(n).trim_end_matches('/')).filter(|f| !f.is_empty()).collect();
-                folders.dedup();
-                if !folders.is_empty() {
+                ui.label(muted("Or pick one. You can also drag notes and folders onto a folder in the file list."));
+                egui::ScrollArea::vertical().max_height(160.).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for f in folders {
-                            if ui.small_button(f).clicked() {
-                                folder = f.to_owned();
+                        if can_drop(&note, "") && ui.small_button("Top level").clicked() {
+                            folder.clear();
+                            go = true;
+                        }
+                        for f in &folders {
+                            if ui.small_button(f.as_str()).clicked() {
+                                folder = f.clone();
+                                go = true;
                             }
                         }
                     });
-                }
+                });
                 ui.horizontal(|ui| {
                     go |= primary(ui, "Move").clicked();
                     if ui.button("Cancel").clicked() {
@@ -6700,9 +7118,8 @@ impl Notebook {
             keep &= !close;
             if go {
                 let f = folder.trim().trim_matches('/');
-                let to = if f.is_empty() { format!("{}.md", leaf(&note)) } else { format!("{f}/{}.md", leaf(&note)) };
-                let r = if self.doc.name == note { Ok(()) } else { self.open(note.clone()) };
-                if let Err(e) = r.and_then(|_| self.rename_to(to)) {
+                let into = if f.is_empty() { String::new() } else { format!("{f}/") };
+                if let Err(e) = self.move_item(&note, &into) {
                     *result = Err(e);
                 }
             } else if keep {

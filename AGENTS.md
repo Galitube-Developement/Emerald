@@ -41,6 +41,7 @@ Use an HTTP client that can read the token from the environment without displayi
 | Update | `PUT /file?name=<path>&base=<hash>` | Send the full revised note using the SHA-256 of the exact bytes read before editing. |
 | Delete | `DELETE /file?name=<path>&base=<hash>` | Use the hash of the version selected for removal. |
 | Wait for changes | `GET /changes?after=<token>` | Returns the vault's change token as soon as it differs from `after`, or after about 25 seconds unchanged. Optional (Emerald Server 2.2 or later); desktop clients use it to pick up uploads within a second. |
+| Share | `POST /share?name=<path>` | Makes (or returns the existing) read-only web link for a file the server has. Returns JSON `{"id", "vault", "name"}`; the page is `/s/<id>` on the server, readable without a token. Only on the user's request (Emerald Server 2.5 or later). |
 
 These vault-management requests go directly on `EMERALD_SERVER` (Emerald Server 2.1 or later):
 

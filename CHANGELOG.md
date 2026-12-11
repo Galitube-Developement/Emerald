@@ -16,6 +16,11 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- Share a note as a web link: right-click a note › **Share link…**. Anyone with the link can read the note in a browser, without an account; they can't change it. The link always shows the version on your sync server, and **Stop sharing** turns it off. Needs a vault that syncs with Emerald Server 2.5 or later.
+- Move notes and folders by dragging them onto a folder in the file list, or under the list for the top level. Folders have **Move folder…** in their menu, and the move window lists every folder, empty ones too. Moves happen on disk and, when the vault syncs, on the server.
+- New **Settings › Experimental** page with **AI connection (MCP)**: AI assistants on this computer (Claude, Codex, Cursor and others) can read, search, write, move and delete the notes of the open vault, see which note you have open, and open notes for you. **Copy prompt for your AI** gives you the text to paste into the assistant. Only programs on this computer can connect, with a token. Desktop only.
+- Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
+
 ## 2.4.6
 
 - New icons everywhere, from the Lucide icon set: Settings shows a gear instead of a sun, the sidebar button shows a sidebar, Vaults a vault, Hosted Sync a cloud and Templates a template. The Android app uses the same icons.

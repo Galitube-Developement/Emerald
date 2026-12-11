@@ -25,6 +25,8 @@ clap = {version="4", features=["derive","env"]}
 dirs = "6"
 hex = "0.4"
 # QR codes for pairing links (desktop window and emerald-server --pair). No image support needed.
+# Share links: the server shows a shared note as a web page.
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 qrcode = { version = "0.14", default-features = false }
 rand = "0.8"
 reqwest = {version="0.12", default-features=false, features=["blocking","json","rustls-tls"]}
