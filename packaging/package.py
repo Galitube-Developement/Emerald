@@ -69,6 +69,10 @@ def package(binary, stage):
             run("iconutil", "-c", "icns", iconset, "-o", app / "Resources/AppIcon.icns")
             shutil.rmtree(iconset)
             (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary, CFBundleIdentifier="dev.emerald.vault", CFBundlePackageType="APPL", CFBundleName=title, CFBundleVersion=msi_version, CFBundleIconFile="AppIcon.icns")))
+            # Seal the finished bundle. The linker signs only the bare binary, so on Apple Silicon a
+            # downloaded bundle with that signature is reported as "damaged". Ad-hoc is not notarized.
+            run("codesign", "--force", "--deep", "--sign", "-", stage / "Emerald.app")
+            run("codesign", "--verify", "--deep", "--strict", stage / "Emerald.app")
             os.symlink("/Applications", stage / "Applications")
         else:
             dest = stage / "payload/usr/local/bin"
