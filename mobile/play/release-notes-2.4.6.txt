@@ -1,0 +1,10 @@
+<de-DE>
+Neue Icons:
+• Alle Icons stammen jetzt aus dem Icon-Set Lucide, passend zur Desktop-App.
+Fehler und Wünsche bitte über den Feedback-Link melden.
+</de-DE>
+<en-US>
+New icons:
+• All icons now come from the Lucide icon set, matching the desktop app.
+Please report bugs and ideas through the feedback link.
+</en-US>

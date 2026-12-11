@@ -121,6 +121,79 @@ fn parser_options_math(is_math_enabled: bool) -> pulldown_cmark::Options {
     }
 }
 
+/// Emerald: parse `text` into events with their source spans.
+fn parse_events(text: &str, math: bool) -> Vec<(pulldown_cmark::Event<'_>, Range<usize>)> {
+    let events = pulldown_cmark::Parser::new_ext(text, parser_options_math(math))
+        .into_offset_iter()
+        .collect();
+    lift_numbered_tasks(text, events)
+}
+
+/// Emerald: pulldown-cmark reads `- [x] 1. text` as a bullet holding an ordered list whose
+/// one item gets the checkbox, so the preview drew an empty bullet line and then "1. ☑ text".
+/// Like GitHub, show it as one task whose text starts with "1. ".
+fn lift_numbered_tasks<'a>(
+    text: &'a str,
+    events: Vec<(pulldown_cmark::Event<'a>, Range<usize>)>,
+) -> Vec<(pulldown_cmark::Event<'a>, Range<usize>)> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    let mut skip = vec![false; events.len()];
+    let mut number: Vec<Option<(usize, String)>> = vec![None; events.len()];
+    for i in 0..events.len().saturating_sub(3) {
+        let (Event::Start(Tag::Item), _) = &events[i] else { continue };
+        let (Event::Start(Tag::List(Some(_))), list_span) = &events[i + 1] else { continue };
+        let (Event::Start(Tag::Item), _) = &events[i + 2] else { continue };
+        let (Event::TaskListMarker(_), task_span) = &events[i + 3] else { continue };
+        if task_span.end > list_span.start {
+            continue;
+        }
+        // The end of the inner item; lift only when it is the inner list's one item.
+        let mut depth = 0usize;
+        let mut end = None;
+        for (j, (e, _)) in events.iter().enumerate().skip(i + 2) {
+            match e {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(j);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else { continue };
+        if !matches!(events.get(end + 1), Some((Event::End(TagEnd::List(_)), _))) {
+            continue;
+        }
+        let src = text.get(list_span.start..).unwrap_or("").trim_start();
+        let digits = src.bytes().take_while(u8::is_ascii_digit).count();
+        let label = format!("{} ", src.get(..digits + 1).unwrap_or(""));
+        skip[i + 1] = true;
+        skip[i + 2] = true;
+        skip[end] = true;
+        skip[end + 1] = true;
+        number[i + 3] = Some((list_span.start, label));
+    }
+    let mut out = Vec::with_capacity(events.len());
+    let mut iter = events.into_iter().enumerate().peekable();
+    while let Some((i, (e, span))) = iter.next() {
+        if skip[i] {
+            continue;
+        }
+        out.push((e, span));
+        if let Some((at, label)) = number[i].take() {
+            // A loose item opens its paragraph first.
+            if let Some((_, (Event::Start(Tag::Paragraph), _))) = iter.peek() {
+                out.push(iter.next().unwrap().1);
+            }
+            out.push((Event::Text(CowStr::Boxed(label.into())), at..at));
+        }
+    }
+    out
+}
+
 impl CommonMarkViewerInternal {
     /// Be aware that this acquires egui::Context internally.
     /// If split Id is provided then split points will be populated
@@ -140,13 +213,10 @@ impl CommonMarkViewerInternal {
             let height = ui.text_style_height(&TextStyle::Body);
             ui.set_row_height(height);
 
-            let mut events = pulldown_cmark::Parser::new_ext(
-                text,
-                parser_options_math(options.math_fn.is_some()),
-            )
-            .into_offset_iter()
-            .enumerate()
-            .peekable();
+            let mut events = parse_events(text, options.math_fn.is_some())
+                .into_iter()
+                .enumerate()
+                .peekable();
 
             while let Some((index, (e, src_span))) = events.next() {
                 let start_position = ui.next_widget_position();
@@ -214,10 +284,7 @@ impl CommonMarkViewerInternal {
             return;
         };
 
-        let events =
-            pulldown_cmark::Parser::new_ext(text, parser_options_math(options.math_fn.is_some()))
-                .into_offset_iter()
-                .collect::<Vec<_>>();
+        let events = parse_events(text, options.math_fn.is_some());
 
         let num_rows = events.len();
 
@@ -809,5 +876,50 @@ impl CommonMarkViewerInternal {
             block.end(ui, cache, options, max_width);
             self.line.try_insert_end(ui);
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use pulldown_cmark::{Event, Tag};
+
+    fn shape(md: &str) -> Vec<String> {
+        super::parse_events(md, false)
+            .into_iter()
+            .map(|(e, _)| match e {
+                Event::Text(t) => format!("Text({t})"),
+                Event::TaskListMarker(c) => format!("Task({c})"),
+                Event::Start(Tag::List(n)) => format!("List({n:?})"),
+                Event::Start(Tag::Item) => "Item".into(),
+                Event::Start(Tag::Paragraph) => "P".into(),
+                Event::End(_) => "End".into(),
+                e => format!("{e:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn numbered_task_stays_one_task() {
+        assert_eq!(
+            shape("- [x] 1. Commands\n- [ ] 12) Two\n"),
+            [
+                "List(None)", "Item", "Task(true)", "Text(1. )", "Text(Commands)", "End",
+                "Item", "Task(false)", "Text(12) )", "Text(Two)", "End", "End",
+            ]
+        );
+    }
+
+    #[test]
+    fn loose_numbered_task_keeps_its_paragraph() {
+        let s = shape("- [x] 1. a\n\n- [ ] 2. b\n");
+        assert!(s.windows(3).any(|w| w == ["Task(true)", "P", "Text(1. )"]) || s.windows(2).any(|w| w == ["Task(true)", "Text(1. )"]), "{s:?}");
+        assert!(!s.iter().any(|e| e.starts_with("List(Some")), "{s:?}");
+    }
+
+    #[test]
+    fn real_nested_ordered_list_is_left_alone() {
+        let s = shape("- a\n  1. b\n- [ ] c\n  1. d\n");
+        assert_eq!(s.iter().filter(|e| e.starts_with("List(Some")).count(), 2, "{s:?}");
     }
 }

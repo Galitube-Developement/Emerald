@@ -458,10 +458,17 @@ pub fn api() -> Router<Vault> {
         .route("/vaults/{vault}/files", get(named_list))
         .route("/vaults/{vault}/file", get(named_read).put(named_write).delete(named_remove))
         .route("/vaults/{vault}/changes", get(named_changes))
+        .route("/share", axum::routing::post(share::share_main))
+        .route("/vaults/{vault}/share", axum::routing::post(share::share_named))
+        .route("/shares", get(share::list))
+        .route("/shares/{id}", axum::routing::delete(share::remove))
+        .route("/s/{id}", get(share::view))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 pub mod markdown;
+pub mod mcp;
 pub mod pairlink;
+pub mod share;
 pub use pairlink::{pair_link, parse_pair_link, PairLink};
 pub mod sync;
 pub mod update;

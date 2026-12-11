@@ -1,0 +1,10 @@
+<de-DE>
+Fehlerbehebung:
+• Aufgaben, deren Text mit einer Zahl beginnt (zum Beispiel „- [x] 1. Milch kaufen“), stehen in der Vorschau wieder in einer Zeile mit ihrem Kästchen.
+Fehler und Wünsche bitte über den Feedback-Link melden.
+</de-DE>
+<en-US>
+Fix:
+• Tasks whose text starts with a number (for example "- [x] 1. Buy milk") show on one line with their checkbox in the preview again.
+Please report bugs and ideas through the feedback link.
+</en-US>

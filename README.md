@@ -270,7 +270,7 @@ To release, list the changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.m
 
 <div align="center">
 
-Made with 💚 by **Galitube Productions** · [MIT licensed](LICENSE.md)
+Made with 💚 by **Galitube Productions** · [MIT licensed](LICENSE.md) · Icons by [Lucide](https://lucide.dev) ([ISC](assets/icons/LICENSE-lucide.txt))
 
 If Emerald makes your notes feel like *yours* again, consider giving the repo a ⭐
 
