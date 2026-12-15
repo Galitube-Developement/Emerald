@@ -131,7 +131,7 @@ emerald --vault "/path/to/notes"
 On first launch Emerald asks how you want to start: **Start writing** (opens a short Welcome note with two tips), **Use a folder I already have**, or **Get my notes from my Emerald server**. Click the vault name in the status bar to switch vaults in one click, or choose **Manage vaults…** in that menu, which opens **Settings › Vaults**: every vault with its note count and sync status.
 
 - **Import a folder…** Pick a folder of notes on this computer (for example an existing Markdown or Obsidian folder). Emerald checks every file first and lists any it can't sync, such as names containing `? * : |` or files over 64 MB. It also checks every `[[link]]` and tells you whether they all lead somewhere, or lists the ones that don't. The folder stays where it is: nothing is moved or copied locally. With **Upload to my sync server** checked, it is uploaded to the server as its own vault and kept in sync.
-- **Open from server…** Lists the vaults on your server and downloads the one you pick into a new folder (by default `Documents/Emerald Vaults/<name>`). Use this on your second computer.
+- **Connect to a server…** Enter the server once, then download one of its vaults into a new folder, or create a new vault on the server. New and downloaded vaults go into **Folder for new vaults** (by default `Documents/Emerald Vaults/<name>`; the Windows installer lets you pick it). Afterwards Emerald asks whether AI assistants may use the vault (Settings › Experimental).
 - **New vault…** Creates an empty vault, optionally synced as a new server vault.
 - **Your vaults** lists every vault you've opened. Click **Open** to switch, or **Remove** to drop it from the list (its folder is kept).
 

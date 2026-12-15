@@ -2,17 +2,38 @@
 //! inside the app while it is on.
 use anyhow::Result;
 use emerald::mcp::Session;
-use std::sync::{Arc, Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 /// The saved settings of the AI connection; `None` in the preferences means off.
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 pub struct McpPrefs {
     pub port: u16,
     pub token: String,
+    /// The vaults assistants may use. `None` is every vault: the setting from before vaults
+    /// could be chosen one by one, kept for connections made then.
+    #[serde(default)]
+    pub vaults: Option<Vec<PathBuf>>,
 }
 impl Default for McpPrefs {
     fn default() -> Self {
-        Self { port: 7879, token: emerald::mcp::new_token() }
+        Self { port: 7879, token: emerald::mcp::new_token(), vaults: Some(Vec::new()) }
+    }
+}
+impl McpPrefs {
+    /// Assistants may read and change this vault.
+    pub fn allows(&self, vault: &Path) -> bool {
+        self.vaults.as_ref().is_none_or(|v| v.iter().any(|p| p == vault))
+    }
+    /// Let assistants use this vault, or stop them.
+    pub fn set_allowed(&mut self, vault: &Path, on: bool) {
+        let list = self.vaults.get_or_insert_with(Vec::new);
+        list.retain(|p| p != vault);
+        if on {
+            list.push(vault.to_owned());
+        }
     }
 }
 struct Running {

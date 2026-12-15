@@ -30,6 +30,8 @@ pub struct Session {
     pub token: Mutex<String>,
     /// The vault of the window the user last worked in.
     pub vault: Mutex<Option<PathBuf>>,
+    /// The name of the vault in front when the user hasn't shared it with assistants.
+    pub denied: Mutex<Option<String>>,
     /// The note open in that window, as a vault path like `Projects/Plan.md`.
     pub open: Mutex<Option<String>>,
     /// Notes to show, for the window of that vault to open on its next frame.
@@ -150,7 +152,10 @@ pub fn note_path(p: &str) -> Result<String> {
     Ok(p)
 }
 fn vault(s: &Session) -> Result<PathBuf> {
-    s.vault.lock().unwrap().clone().ok_or_else(|| anyhow!("No vault is open in Emerald"))
+    s.vault.lock().unwrap().clone().ok_or_else(|| match s.denied.lock().unwrap().as_deref() {
+        Some(name) => anyhow!("The vault \"{name}\" open in Emerald isn't shared with AI assistants. The user can share it in Emerald under Settings › Experimental"),
+        None => anyhow!("No vault is open in Emerald"),
+    })
 }
 fn files(root: &Path) -> Vec<String> {
     let mut out: Vec<String> = walkdir::WalkDir::new(root)

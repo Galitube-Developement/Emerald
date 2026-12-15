@@ -19,6 +19,10 @@ with notes from `## Unreleased`.
 - Share a note as a web link: right-click a note › **Share link…**. Anyone with the link can read the note in a browser, without an account; they can't change it. The link always shows the version on your sync server, and **Stop sharing** turns it off. Needs a vault that syncs with Emerald Server 2.5 or later.
 - Move notes and folders by dragging them onto a folder in the file list, or under the list for the top level. Folders have **Move folder…** in their menu, and the move window lists every folder, empty ones too. Moves happen on disk and, when the vault syncs, on the server.
 - New **Settings › Experimental** page with **AI connection (MCP)**: AI assistants on this computer (Claude, Codex, Cursor and others) can read, search, write, move and delete the notes of the open vault, see which note you have open, and open notes for you. **Copy prompt for your AI** gives you the text to paste into the assistant. Only programs on this computer can connect, with a token. Desktop only.
+- Easier sync setup: **Connect to a server…** (Settings › Vaults, the welcome window and the command palette) asks for the server once, lists its vaults, and lets you download one or make a **New vault on the server** in the same window.
+- After you connect a vault to a server, Emerald asks **Use this vault with AI?**: **Use with AI**, **Not now**, or **Not now and stop reminding**. The AI connection now works per vault: in Settings › Experimental choose **Only the vaults I choose** (tick each one) or **Every vault**. Connections set up before keep using every vault.
+- New Windows installer: choose where Emerald is installed and where your vaults are saved. Updates keep both folders and still install in the background.
+- Choose the folder for new and downloaded vaults in **Settings › Vaults › Folder for new vaults**, or from the welcome window on first start (all desktop systems).
 - Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
 
 ## 2.4.6

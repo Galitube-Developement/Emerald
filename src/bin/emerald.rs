@@ -74,9 +74,32 @@ static NO_BACKGROUND: AtomicBool = AtomicBool::new(false);
 /// by another start. The next window to open (or the focused one) fills in Settings › Sync.
 static PENDING_LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// The vault made on first launch: Documents/Emerald.
+/// The vault made on first launch: `Emerald` in the chosen vaults folder, else Documents/Emerald.
 fn default_vault() -> PathBuf {
-    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Emerald")
+    chosen_vaults_folder().unwrap_or_else(|| dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default()).join("Emerald")
+}
+/// The folder for vaults the user chose: in Settings › Vaults, else in the Windows installer.
+fn chosen_vaults_folder() -> Option<PathBuf> {
+    // Read once per settings change: the setup window asks on every frame.
+    static CACHE: std::sync::Mutex<Option<(u64, Option<PathBuf>)>> = std::sync::Mutex::new(None);
+    let gen = PREFS_GEN.load(Ordering::Relaxed);
+    let mut c = CACHE.lock().unwrap();
+    if let Some((_, v)) = c.as_ref().filter(|(g, _)| *g == gen) {
+        return v.clone();
+    }
+    let prefs: Prefs = load_json(prefs_file());
+    let v = prefs.vaults_folder.or_else(installer_vaults_folder).filter(|p| !p.as_os_str().is_empty());
+    *c = Some((gen, v.clone()));
+    v
+}
+/// The vaults folder picked in the Windows installer (saved in the registry by the MSI).
+#[cfg(not(test))]
+fn installer_vaults_folder() -> Option<PathBuf> {
+    update::installer_folder("VaultsDir")
+}
+#[cfg(test)]
+fn installer_vaults_folder() -> Option<PathBuf> {
+    None
 }
 /// The vault to open at start: the one used last that still exists, else the default. Opening
 /// the default every time used to put it back in the list after the user removed it.
@@ -1868,6 +1891,13 @@ struct Prefs {
     /// The AI connection (Settings › Experimental); `None` is off.
     #[serde(default)]
     mcp: Option<ai::McpPrefs>,
+    /// The user chose "Not now and stop reminding" when asked to use a vault with AI.
+    #[serde(default)]
+    ai_no_remind: bool,
+    /// Where new and downloaded vaults go (Settings › Vaults); `None` is the folder chosen in
+    /// the Windows installer, else `Documents/Emerald Vaults`.
+    #[serde(default)]
+    vaults_folder: Option<PathBuf>,
 }
 fn yes() -> bool {
     true
@@ -2096,6 +2126,8 @@ struct VaultSetup {
     pending: Option<(PathBuf, sync::Connection)>,
     /// Opened from the first-launch welcome window.
     from_welcome: bool,
+    /// Connect to a server: make a new vault there instead of downloading one.
+    create: bool,
 }
 /// The "Remove vault" dialog.
 struct RemoveVault {
@@ -2417,6 +2449,8 @@ struct Notebook {
     /// The window this notebook is shown in.
     viewport: egui::ViewportId,
     remove_vault: Option<RemoveVault>,
+    /// The vault a "Use this vault with AI?" question is showing for.
+    ai_ask: Option<PathBuf>,
     // updates
     update_check: Option<mpsc::Receiver<Result<Option<update::Release>>>>,
     /// The running check was started from Settings, so "up to date" is worth saying.
@@ -2578,6 +2612,7 @@ impl Notebook {
             vault_win_new: false,
             viewport: egui::ViewportId::ROOT,
             remove_vault: None,
+            ai_ask: None,
             update_check: None,
             update_manual: false,
             update_switched: false,
@@ -5175,6 +5210,7 @@ impl Notebook {
         self.remove_vault_window(ctx);
         self.welcome_window(ctx);
         self.setup_window(ctx);
+        self.ai_ask_window(ctx);
         self.tour_window(ctx, &mut result);
         self.recovery_window(ctx);
         self.plugin_prompts(ctx, &mut result);
@@ -5424,7 +5460,20 @@ impl Notebook {
         let Some(s) = ai::session() else { return };
         let focused = ctx.input(|i| i.focused);
         let mine = s.vault.lock().unwrap().as_deref() == Some(self.vault.root.as_path());
-        if focused || s.vault.lock().unwrap().is_none() {
+        if !self.prefs.mcp.as_ref().is_some_and(|m| m.allows(&self.vault.root)) {
+            // Not shared: while this window is in front, assistants see no vault at all.
+            if focused {
+                let name = leaf_of(&self.vault.root);
+                if mine || s.denied.lock().unwrap().as_deref() != Some(name.as_str()) {
+                    *s.vault.lock().unwrap() = None;
+                    *s.open.lock().unwrap() = None;
+                    *s.denied.lock().unwrap() = Some(name);
+                }
+            }
+            return;
+        }
+        if focused || (s.vault.lock().unwrap().is_none() && s.denied.lock().unwrap().is_none()) {
+            *s.denied.lock().unwrap() = None;
             if !mine {
                 *s.vault.lock().unwrap() = Some(self.vault.root.clone());
                 let c = ctx.clone();
@@ -5457,11 +5506,12 @@ impl Notebook {
         setting(
             ui,
             "AI connection (MCP)",
-            "Let AI assistants on this computer (Claude, Codex, Cursor and other MCP apps) read and change the notes of the vault open in Emerald, and see which note you have open, while Emerald runs.",
+            "Let AI assistants on this computer (Claude, Codex, Cursor and other MCP apps) read and change the notes of the vaults you share with them, and see which note you have open, while Emerald runs.",
             |ui| {
                 if toggle(ui, &mut on).changed() {
                     if on {
-                        let m = ai::McpPrefs::default();
+                        let mut m = ai::McpPrefs::default();
+                        m.set_allowed(&self.vault.root, true);
                         if let Err(e) = ai::start(&m) {
                             *result = Err(e);
                         }
@@ -5510,6 +5560,36 @@ impl Notebook {
                 self.say("New token made. Give your assistant the new prompt.");
             }
         });
+        ui.add_space(10.);
+        ui.label(egui::RichText::new("Vaults the AI can use").strong());
+        let mut every = m.vaults.is_none();
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            changed |= ui.radio_value(&mut every, false, "Only the vaults I choose").changed();
+            changed |= ui.radio_value(&mut every, true, "Every vault").changed();
+        });
+        if changed {
+            m.vaults = if every { None } else { Some(vec![self.vault.root.clone()]) };
+        }
+        if !every {
+            let mut vaults: Vec<PathBuf> = self.prefs.recent.iter().filter(|v| v.is_dir()).cloned().collect();
+            if !vaults.contains(&self.vault.root) {
+                vaults.insert(0, self.vault.root.clone());
+            }
+            for v in &vaults {
+                let mut on = m.allows(v);
+                let label = if *v == self.vault.root { format!("{} (open now)", leaf_of(v)) } else { leaf_of(v) };
+                if ui.checkbox(&mut on, label).on_hover_text(plain_path(v).display().to_string()).changed() {
+                    m.set_allowed(v, on);
+                    changed = true;
+                }
+            }
+            ui.label(egui::RichText::new("While a vault that isn't ticked is open, assistants can't see any notes.").small().color(p.muted));
+        }
+        if changed {
+            self.prefs.mcp = Some(m.clone());
+            self.save_prefs();
+        }
         ui.add_space(8.);
         ui.horizontal(|ui| {
             ui.label("Port");
@@ -6043,7 +6123,7 @@ impl Notebook {
             ("Open a vault in a new window…".into(), "", "vault-window"),
             ("New vault…".into(), "", "vault-new"),
             ("Import a folder…".into(), "", "vault-import"),
-            ("Open from server…".into(), "", "vault-server"),
+            ("Connect to a server (get or create a vault)…".into(), "", "vault-server"),
             ("Manage vaults…".into(), "", "vaults"),
             ("System settings (background sync, start at login)".into(), "", "system"),
             ("Update settings (stable, beta or nightly)".into(), "", "updates"),
@@ -8083,9 +8163,9 @@ impl Notebook {
 
 // ---------------------------------------------------------------- vaults
 
-/// Where new and downloaded vaults go by default: `Documents/Emerald Vaults/<name>`.
+/// Where new and downloaded vaults go by default: the chosen folder, else `Documents/Emerald Vaults`.
 fn vaults_home() -> PathBuf {
-    dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Emerald Vaults")
+    chosen_vaults_folder().unwrap_or_else(|| dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default().join("Emerald Vaults"))
 }
 fn pick_folder(start: &str) -> Option<PathBuf> {
     let mut d = rfd::FileDialog::new();
@@ -8235,6 +8315,7 @@ impl Notebook {
             job: None,
             pending: None,
             from_welcome: std::mem::take(&mut self.welcome),
+            create: false,
         };
         if kind != SetupKind::Import {
             st.folder = vaults_home().display().to_string();
@@ -8290,6 +8371,7 @@ impl Notebook {
         }
         let (tx, rx) = mpsc::channel();
         let kind = st.kind;
+        let create = st.create;
         let job = c.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -8298,10 +8380,13 @@ impl Notebook {
                 let name = c.vault.clone().unwrap_or_default();
                 let list = sync::vaults(&c.server, &c.token)?;
                 let exists = list.iter().any(|n| n.eq_ignore_ascii_case(&name));
-                if kind == SetupKind::Server {
-                    ensure!(exists, "The server has no vault named \"{name}\"");
+                if kind == SetupKind::Server && !create {
+                    ensure!(exists, "The server has no vault named \"{name}\". Choose one from the list, or New vault on the server");
+                } else if kind == SetupKind::Server {
+                    ensure!(!exists, "The server already has a vault named \"{name}\". Pick it in the list to download it");
+                    sync::create_vault(&c.server, &c.token, &name)?;
                 } else {
-                    ensure!(!exists, "The server already has a vault named \"{name}\". Choose another name, or use Open from server to download it");
+                    ensure!(!exists, "The server already has a vault named \"{name}\". Choose another name, or use Connect to a server to download it");
                     sync::create_vault(&c.server, &c.token, &name)?;
                 }
                 Ok(())
@@ -8316,6 +8401,7 @@ impl Notebook {
     /// The server is ready: save the connection and open the vault.
     fn finish_setup(&mut self, st: VaultSetup) -> Result<()> {
         let (folder, c) = st.pending.ok_or_else(|| anyhow::anyhow!("Nothing to set up"))?;
+        let synced = st.sync && !c.server.is_empty();
         fs::create_dir_all(&folder)?;
         if st.sync {
             sync::configure(&Vault::new(folder.clone(), String::new())?, c)?;
@@ -8338,10 +8424,83 @@ impl Notebook {
         self.say(match st.kind {
             SetupKind::Import if st.sync => "Folder imported. Uploading it to the server…",
             SetupKind::Import => "Folder opened as a vault",
+            SetupKind::Server if st.create => "Vault created on the server",
             SetupKind::Server => "Downloading the vault from the server…",
             SetupKind::New => "Vault created",
         });
+        if synced {
+            self.offer_ai(self.vault.root.clone());
+        }
         Ok(())
+    }
+    /// Ask whether assistants may use a vault that was just connected to a server, unless the
+    /// user asked not to be reminded or already shares it.
+    fn offer_ai(&mut self, vault: PathBuf) {
+        let shared = self.prefs.mcp.as_ref().is_some_and(|m| m.allows(&vault));
+        if !self.prefs.ai_no_remind && !shared {
+            self.ai_ask = Some(vault);
+        }
+    }
+    /// The "Use this vault with AI?" question.
+    fn ai_ask_window(&mut self, ctx: &egui::Context) {
+        let Some(vault) = self.ai_ask.clone() else { return };
+        if self.setup.is_some() || self.welcome {
+            return;
+        }
+        let p = pal();
+        let mut answer = None;
+        let (_, close) = dialog(ctx, "ai-ask", "Use this vault with AI?", 440., false, |ui| {
+            ui.label(format!("Let AI assistants on this computer (Claude, Codex, Cursor and other MCP apps) read and change the notes in \"{}\"?", leaf_of(&vault)));
+            ui.add_space(4.);
+            ui.label(
+                egui::RichText::new(if self.prefs.mcp.is_some() {
+                    "The AI connection is already on. This adds the vault to the ones it can use."
+                } else {
+                    "This turns on the AI connection (Settings › Experimental) for this vault only. You can change it there at any time."
+                })
+                .small()
+                .color(p.muted),
+            );
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
+                if primary(ui, "Use with AI").clicked() {
+                    answer = Some(0);
+                }
+                if ui.button("Not now").clicked() {
+                    answer = Some(1);
+                }
+                if ui.button("Not now and stop reminding").on_hover_text("Don't ask again for other vaults. Share vaults in Settings › Experimental.").clicked() {
+                    answer = Some(2);
+                }
+            });
+        });
+        let answer = answer.or(close.then_some(1));
+        let Some(a) = answer else { return };
+        self.ai_ask = None;
+        match a {
+            0 => {
+                let fresh = self.prefs.mcp.is_none();
+                let mut m = self.prefs.mcp.clone().unwrap_or_default();
+                m.set_allowed(&vault, true);
+                if let Err(e) = ai::start(&m) {
+                    self.fail(e);
+                }
+                self.prefs.mcp = Some(m);
+                self.save_prefs();
+                if fresh {
+                    // The assistant still needs the prompt with the address and token.
+                    self.settings = Some(Section::Experimental);
+                    self.say("AI connection on. Copy the prompt for your AI assistant.");
+                } else {
+                    self.say(format!("AI assistants can now use {}", leaf_of(&vault)));
+                }
+            }
+            2 => {
+                self.prefs.ai_no_remind = true;
+                self.save_prefs();
+            }
+            _ => {}
+        }
     }
 
     fn vaults_section(&mut self, ui: &mut egui::Ui) {
@@ -8369,6 +8528,22 @@ impl Notebook {
             }
         });
         ui.add_space(10.);
+        ui.label(egui::RichText::new("Folder for new vaults").strong());
+        let home = vaults_home();
+        ui.add(egui::Label::new(muted(home_relative(&home))).truncate()).on_hover_text(plain_path(&home).display().to_string());
+        ui.horizontal(|ui| {
+            if ui.button("Change…").on_hover_text("New vaults and vaults downloaded from a server go here. Existing vaults stay where they are.").clicked() {
+                if let Some(f) = pick_folder(&home.display().to_string()) {
+                    self.prefs.vaults_folder = Some(f);
+                    self.save_prefs();
+                }
+            }
+            if self.prefs.vaults_folder.is_some() && ui.button("Use the default").clicked() {
+                self.prefs.vaults_folder = None;
+                self.save_prefs();
+            }
+        });
+        ui.add_space(10.);
         ui.label(egui::RichText::new("Add a vault").strong());
         ui.horizontal_wrapped(|ui| {
             if ui.button("New vault…").on_hover_text("Create an empty vault").clicked() {
@@ -8377,7 +8552,7 @@ impl Notebook {
             if ui.button("Import a folder…").on_hover_text("Use a folder of Markdown or Obsidian notes and upload it to your server").clicked() {
                 self.start_setup(SetupKind::Import);
             }
-            if ui.button("Open from server…").on_hover_text("Download a vault that is already on your server").clicked() {
+            if ui.button("Connect to a server…").on_hover_text("Download a vault from your sync server, or create a new one there").clicked() {
                 self.start_setup(SetupKind::Server);
             }
             if ui.button("Open a folder…").on_hover_text("Open any folder as a vault").clicked() {
@@ -8545,6 +8720,7 @@ impl Notebook {
             return;
         }
         let mut pick = None;
+        let mut move_to: Option<PathBuf> = None;
         let p = pal();
         let (_, close) = dialog(ctx, "welcome", "Welcome to Emerald", 440., false, |ui| {
             ui.label(muted("Your notes are plain Markdown files in a folder on this computer."));
@@ -8567,8 +8743,36 @@ impl Notebook {
             };
             choice(ui, "Start writing", &format!("New notes are saved in {}", home_relative(&self.vault.root)), None, true);
             choice(ui, "Use a folder I already have…", "Markdown or Obsidian notes; they stay where they are", Some(SetupKind::Import), false);
-            choice(ui, "Get my notes from my Emerald server…", "If you already sync on another computer", Some(SetupKind::Server), false);
+            choice(ui, "Connect to my Emerald server…", "Get a vault from it, or create a new one there", Some(SetupKind::Server), false);
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(format!("Vaults are saved in {}.", home_relative(&vaults_home()))).small().color(p.muted));
+                if ui.link(egui::RichText::new("Change…").small()).clicked() {
+                    move_to = pick_folder(&vaults_home().display().to_string());
+                }
+            });
         });
+        if let Some(f) = move_to {
+            self.prefs.vaults_folder = Some(f);
+            self.save_prefs();
+            // Start over in the new folder: the empty first vault isn't needed where it was.
+            let old = self.vault.root.clone();
+            let next = default_vault();
+            if self.notes.is_empty() && fs::canonicalize(&next).map_or(true, |n| n != old) {
+                match fs::create_dir_all(&next).map_err(anyhow::Error::from).and_then(|_| self.switch_to(next, false)) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(old.join(".emerald-tour"));
+                        if fs::remove_dir(&old).is_ok() {
+                            self.prefs.recent.retain(|p| p != &old);
+                            self.save_prefs();
+                        }
+                        self.welcome = true;
+                    }
+                    Err(e) => self.fail(e),
+                }
+            }
+            return;
+        }
         if close {
             pick = Some(None);
         }
@@ -8630,7 +8834,7 @@ impl Notebook {
         let title = match st.kind {
             SetupKind::New => "New vault",
             SetupKind::Import => "Import a folder",
-            SetupKind::Server => "Open from server",
+            SetupKind::Server => "Connect to a server",
         };
         let mut keep = true;
         let mut go = false;
@@ -8712,12 +8916,72 @@ impl Notebook {
                     }
                     if !st.same_server {
                         ui.label("Server address");
-                        ui.add(egui::TextEdit::singleline(&mut st.server).hint_text(muted("https://notes.example.org")).desired_width(360.));
+                        let a = ui.add(egui::TextEdit::singleline(&mut st.server).hint_text(muted("https://notes.example.org")).desired_width(360.));
                         ui.label("Server token");
-                        ui.add(egui::TextEdit::singleline(&mut st.token).password(true).desired_width(360.));
+                        let b = ui.add(egui::TextEdit::singleline(&mut st.token).password(true).desired_width(360.));
+                        if (a.changed() || b.changed()) && st.kind == SetupKind::Server {
+                            st.remote = None;
+                        }
+                        // Enter in the token field connects right away.
+                        if b.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && st.kind == SetupKind::Server && st.list_rx.is_none() {
+                            refresh = true;
+                        }
                     }
                     ui.add_space(4.);
-                    ui.label(if st.kind == SetupKind::Server { "Vault on the server" } else { "Name on the server" });
+                }
+                if st.sync && st.kind == SetupKind::Server {
+                    match &st.remote {
+                        None => {
+                            ui.horizontal(|ui| {
+                                if st.list_rx.is_some() {
+                                    ui.spinner();
+                                    ui.label(muted("Connecting…"));
+                                } else if primary(ui, "Connect").clicked() {
+                                    refresh = true;
+                                }
+                            });
+                            ui.label(egui::RichText::new("Then pick a vault on the server to download, or make a new one.").small().color(p.muted));
+                        }
+                        Some(list) => {
+                            let list = list.clone();
+                            if list.is_empty() {
+                                st.create = true;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Vaults on the server").strong());
+                                if st.list_rx.is_some() {
+                                    ui.spinner();
+                                } else if ui.small_button("Refresh").clicked() {
+                                    refresh = true;
+                                }
+                            });
+                            egui::ScrollArea::vertical().id_salt("server-vaults").max_height(160.).show(ui, |ui| {
+                                for n in &list {
+                                    if ui.radio(!st.create && st.name.trim() == n, n.as_str()).on_hover_text("Download this vault").clicked() {
+                                        st.name = n.clone();
+                                        st.name_edited = true;
+                                        st.create = false;
+                                    }
+                                }
+                                if ui.radio(st.create, "+ New vault on the server").clicked() && !st.create {
+                                    st.create = true;
+                                    st.name.clear();
+                                }
+                            });
+                            if list.is_empty() {
+                                ui.label(egui::RichText::new("The server has no vaults yet. Name the first one:").small().color(p.muted));
+                            }
+                            if st.create {
+                                ui.label("Name of the new vault");
+                                if ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(300.)).changed() {
+                                    st.name_edited = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if st.sync && st.kind != SetupKind::Server {
+                    ui.label("Name on the server");
                     let r = ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(300.));
                     if r.changed() {
                         st.name_edited = true;
@@ -8733,21 +8997,14 @@ impl Notebook {
                                 ui.label(egui::RichText::new("No named vaults on the server yet.").small().color(p.muted));
                             }
                             for n in list {
-                                let taken = st.kind != SetupKind::Server;
-                                let txt = egui::RichText::new(n.as_str()).color(if taken { p.muted } else { p.text });
-                                if ui.selectable_label(st.name.trim() == n, txt).on_hover_text(if taken { "Already on the server" } else { "Download this vault" }).clicked() && !taken {
-                                    st.name = n.clone();
-                                    st.name_edited = true;
-                                }
+                                ui.label(egui::RichText::new(n.as_str()).color(p.muted)).on_hover_text("Already on the server");
                             }
                         }
                     });
-                    if st.kind != SetupKind::Server {
-                        ui.label(egui::RichText::new("Stored on the server under Vaults/<name>/, next to your other vaults.").small().color(p.muted));
-                    }
+                    ui.label(egui::RichText::new("Stored on the server under Vaults/<name>/, next to your other vaults.").small().color(p.muted));
                 }
-                // ---- local folder for new / downloaded vaults
-                if st.kind != SetupKind::Import {
+                // ---- local folder for new / downloaded vaults (after connecting, for a server)
+                if st.kind != SetupKind::Import && !(st.kind == SetupKind::Server && st.sync && st.remote.is_none()) {
                     if st.kind == SetupKind::New && !st.sync {
                         ui.add_space(4.);
                         ui.label("Name");
@@ -8783,11 +9040,17 @@ impl Notebook {
                 let label = match st.kind {
                     SetupKind::Import => "Import",
                     SetupKind::New => "Create vault",
+                    SetupKind::Server if st.create => "Create and sync",
                     SetupKind::Server => "Download",
                 };
                 if working {
                     ui.spinner();
                     ui.label(muted("Checking the server…"));
+                } else if st.kind == SetupKind::Server && st.remote.is_none() {
+                    // The Connect button above comes first.
+                    if ui.button("Cancel").clicked() {
+                        keep = false;
+                    }
                 } else {
                     go = primary(ui, label).clicked();
                     if ui.button("Cancel").clicked() {

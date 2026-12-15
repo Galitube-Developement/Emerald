@@ -192,7 +192,7 @@ EmeraldVault/              ← --folder
 └── (main vault files)     ← used when a client leaves "Server vault" empty
 ```
 
-Clients create vaults for you: **Settings › Vaults › Import a folder…** uploads a folder from that computer into `Vaults/<name>/`, and **Open from server…** downloads one on another computer. All vaults on a server share its token. Emerald 2.0 clients keep using the main vault.
+Clients create vaults for you: **Settings › Vaults › Import a folder…** uploads a folder from that computer into `Vaults/<name>/`, and **Connect to a server…** downloads one on another computer or creates a new one there. All vaults on a server share its token. Emerald 2.0 clients keep using the main vault.
 
 ## 2. Connect clients on the same computer
 
