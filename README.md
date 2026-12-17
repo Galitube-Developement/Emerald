@@ -58,7 +58,7 @@ Grab the latest build for your platform from the [releases page](https://github.
 | 🐧 **Linux** Debian / Ubuntu | [Emerald-Client_Linux_x64.deb](https://github.com/Galitube-Developement/Emerald/releases/latest/download/Emerald-Client_Linux_x64.deb) | [Emerald-Server_Linux_x64.deb](https://github.com/Galitube-Developement/Emerald/releases/latest/download/Emerald-Server_Linux_x64.deb) |
 | 🐧 **Linux** Flatpak | [Emerald-Client_Linux_x64.flatpak](https://github.com/Galitube-Developement/Emerald/releases/latest/download/Emerald-Client_Linux_x64.flatpak) | — |
 
-Checksums are in [`SHA256SUMS`](https://github.com/Galitube-Developement/Emerald/releases/latest/download/SHA256SUMS). Packages are currently unsigned, so your OS may ask you to confirm the first launch.
+Checksums are in [`SHA256SUMS`](https://github.com/Galitube-Developement/Emerald/releases/latest/download/SHA256SUMS). Desktop signing and macOS notarization depend on the release; check its notes, SIGNING.json when supplied, and the native package signatures. Unsigned or unfamiliar applications can trigger operating-system warnings.
 
 Prefer to build it yourself? `cargo run --locked --bin emerald` works too.
 
