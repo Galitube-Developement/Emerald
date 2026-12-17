@@ -58,7 +58,7 @@ Grab the latest build for your platform from the [releases page](https://github.
 | 🐧 **Linux** Debian / Ubuntu | [Emerald-Client_Linux_x64.deb](https://github.com/Galitube-Developement/Emerald/releases/latest/download/Emerald-Client_Linux_x64.deb) | [Emerald-Server_Linux_x64.deb](https://github.com/Galitube-Developement/Emerald/releases/latest/download/Emerald-Server_Linux_x64.deb) |
 | 🐧 **Linux** Flatpak | [Emerald-Client_Linux_x64.flatpak](https://github.com/Galitube-Developement/Emerald/releases/latest/download/Emerald-Client_Linux_x64.flatpak) | — |
 
-Checksums are in [`SHA256SUMS`](https://github.com/Galitube-Developement/Emerald/releases/latest/download/SHA256SUMS). Packages are currently unsigned, so your OS may ask you to confirm the first launch.
+Checksums are in [`SHA256SUMS`](https://github.com/Galitube-Developement/Emerald/releases/latest/download/SHA256SUMS). Desktop signing and macOS notarization depend on the release; check its notes, SIGNING.json when supplied, and the native package signatures. Unsigned or unfamiliar applications can trigger operating-system warnings.
 
 Prefer to build it yourself? `cargo run --locked --bin emerald` works too.
 
@@ -252,7 +252,7 @@ cargo build --locked --release
 python3 packaging/package.py
 ```
 
-On Windows use Python and WiX 5 on PATH. On macOS the script uses pkgbuild and hdiutil. On Debian/Ubuntu it uses dpkg-deb. Output goes to dist/. The client packages are MSI, DMG and Debian. A separate Flatpak build uses `bash packaging/flatpak.sh` with the Freedesktop 25.08 SDK and runtime. The server packages are MSI, a PKG inside a DMG, and Debian. They install the server executable for manual startup. The GitHub Actions workflow builds unsigned packages on their respective platforms.
+On Windows use Python and WiX 5 on PATH. On macOS the script uses pkgbuild and hdiutil. On Debian/Ubuntu it uses dpkg-deb. Output goes to dist/. The client packages are MSI, DMG and Debian. A separate Flatpak build uses `bash packaging/flatpak.sh` with the Freedesktop 25.08 SDK and runtime. The server packages are MSI, a PKG inside a DMG, and Debian. They install the server executable for manual startup. The GitHub Actions workflow builds packages on their respective platforms. Desktop signing and macOS notarization are optional and disabled by default; see [packaging/SIGNING.md](packaging/SIGNING.md) for certificates, Actions settings, validation and the per-release SIGNING.json report.
 
 To release, list the changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md), rename that heading to the new version, and bump the version in `Cargo.toml` and `packaging/package.py`. When that reaches `main`, the workflow publishes the release with that section as its notes, and Emerald shows them under **What's new** in the update window. The release stops if the section is missing.
 

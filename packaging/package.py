@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from signing import Signing
 
 root = Path(__file__).resolve().parents[1]
 dist = root / "dist"
@@ -27,7 +28,7 @@ deb_version = version.replace("-", "~", 1)
 def run(*args):
     subprocess.run(args, check=True)
 
-def package(binary, stage):
+def package(binary, stage, signing):
     system = platform.system()
     source = root / "target/release" / (binary + (".exe" if system == "Windows" else ""))
     client = binary == "emerald"
@@ -69,15 +70,27 @@ def package(binary, stage):
             run("iconutil", "-c", "icns", iconset, "-o", app / "Resources/AppIcon.icns")
             shutil.rmtree(iconset)
             (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary, CFBundleIdentifier="dev.emerald.vault", CFBundlePackageType="APPL", CFBundleName=title, CFBundleVersion=msi_version, CFBundleIconFile="AppIcon.icns")))
+            signing.mac_code(dest / binary)
+            signing.mac_code(app.parent)
+            signing.notarize(app.parent, app=True)
             os.symlink("/Applications", stage / "Applications")
         else:
             dest = stage / "payload/usr/local/bin"
             dest.mkdir(parents=True)
             shutil.copy2(source, dest)
-            run("pkgbuild", "--root", stage / "payload", "--identifier", "dev.emerald.server", "--version", msi_version, stage / "Emerald Server.pkg")
+            signing.mac_code(dest / binary)
+            installer = stage / "Emerald Server.pkg"
+            run("pkgbuild", "--root", stage / "payload", "--identifier", "dev.emerald.server", "--version", msi_version, *signing.pkg_options(), installer)
+            if signing.signed:
+                run("pkgutil", "--check-signature", installer)
+            signing.notarize(installer)
             shutil.rmtree(stage / "payload")
-        run("hdiutil", "create", "-ov", "-volname", title, "-srcfolder", stage, dist / f"{binary}-{platform.machine().replace('aarch64','arm64')}.dmg")
+        image = dist / f"{binary}-{platform.machine().replace('aarch64','arm64')}.dmg"
+        run("hdiutil", "create", "-ov", "-volname", title, "-srcfolder", stage, image)
+        signing.mac_code(image, runtime=False)
+        signing.notarize(image)
     elif system == "Windows":
+        signing.windows(source)
         upgrade = uuid.uuid5(uuid.NAMESPACE_DNS, binary+".dev.emerald")
         shortcut = ('<Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Emerald" Advertise="yes" Icon="EmeraldIcon.ico" IconIndex="0"/>' if client else '')
         # The client opens emerald://pair and emerald://connect links from shops and other devices.
@@ -86,10 +99,20 @@ def package(binary, stage):
         xml = f'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"><Package Name="{title}" Manufacturer="Galitube Productions" Version="{msi_version}" UpgradeCode="{upgrade}" Scope="perMachine"><MajorUpgrade AllowDowngrades="yes"/><MediaTemplate EmbedCab="yes"/><StandardDirectory Id="ProgramMenuFolder"/><Icon Id="EmeraldIcon.ico" SourceFile="{root / "assets/emerald.ico"}"/><Property Id="ARPPRODUCTICON" Value="EmeraldIcon.ico"/><StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALL" Name="{title}"><Component Id="App" Guid="*"><File Id="AppExe" Source="{source}" KeyPath="yes">{shortcut}</File></Component>{scheme}</Directory></StandardDirectory><Feature Id="Main"><ComponentRef Id="App"/>{scheme_ref}</Feature></Package></Wix>'''
         manifest = stage / "installer.wxs"
         manifest.write_text(xml)
-        run("wix", "build", "-arch", "x64", manifest, "-o", dist / f"{binary}.msi")
+        installer = dist / f"{binary}.msi"
+        run("wix", "build", "-arch", "x64", manifest, "-o", installer)
+        signing.windows(installer)
     else:
         raise RuntimeError(system)
 
-for binary in ("emerald", "emerald-server"):
-    with tempfile.TemporaryDirectory() as temp:
-        package(binary, Path(temp))
+def main():
+    signing = Signing()
+    for binary in ("emerald", "emerald-server"):
+        with tempfile.TemporaryDirectory() as temp:
+            package(binary, Path(temp), signing)
+    # Emit a status only after both payloads/installers have passed every enabled check.
+    signing.report(dist)
+
+
+if __name__ == "__main__":
+    main()
