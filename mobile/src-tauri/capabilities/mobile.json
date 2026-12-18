@@ -1,6 +1,6 @@
 {
   "identifier": "mobile",
-  "description": "Haptic feedback and the QR code scanner on phones",
+  "description": "Haptic feedback, the QR code scanner, and closing the app with a second back press on phones",
   "platforms": [
     "android",
     "iOS"
@@ -9,6 +9,7 @@
     "main"
   ],
   "permissions": [
+    "core:app:allow-exit",
     "haptics:allow-impact-feedback",
     "haptics:allow-selection-feedback",
     "haptics:allow-notification-feedback",

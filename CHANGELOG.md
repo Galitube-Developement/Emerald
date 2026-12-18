@@ -25,6 +25,7 @@ with notes from `## Unreleased`.
 - Choose the folder for new and downloaded vaults in **Settings › Vaults › Folder for new vaults**, or from the welcome window on first start (all desktop systems).
 - The sidebar's bottom bar holds everything as icons: Files, Search, Tags and Bookmarks on the left, Today, Graph and Commands on the right. Hover one to see its name. Its top line now continues the status bar's.
 - macOS: the Dock keeps the Emerald icon while Emerald is open, instead of switching to a plain "e".
+- Android: the back button no longer closes the app by surprise. It steps back to the home screen first; there, it asks you to press back again, and a second press within two seconds closes Emerald.
 - Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
 
 ## 2.4.6
