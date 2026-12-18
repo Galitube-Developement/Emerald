@@ -334,6 +334,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "plug" => ico!("plug"),
         "star" => ico!("star"),
         "starred" => ico!("starred"),
+        "tag" => ico!("tag"),
         "slides" => ico!("slides"),
         "read" => ico!("read"),
         "copy" => ico!("copy"),
@@ -351,8 +352,12 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
 }
 /// Obsidian-style icon button: 30x28, muted icon, hover/selected background.
 fn ib(ui: &mut egui::Ui, name: &str, tip: &str, on: bool) -> egui::Response {
+    ib_w(ui, name, tip, on, 30.)
+}
+/// `ib`, `w` wide.
+fn ib_w(ui: &mut egui::Ui, name: &str, tip: &str, on: bool, w: f32) -> egui::Response {
     let p = pal();
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(30., 28.), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, 28.), egui::Sense::click());
     // M3 icon button: a pill state layer on hover, the secondary container when selected.
     if on || r.hovered() {
         let fill = if on { p.sel } else { m3::over(ui.visuals().panel_fill, p.text, 0.08) };
@@ -363,6 +368,7 @@ fn ib(ui: &mut egui::Ui, name: &str, tip: &str, on: bool) -> egui::Response {
         .tint(c)
         .fit_to_exact_size(Vec2::splat(18.))
         .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(18.)));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, tip));
     r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// Emerald's logo as a texture, decoded once (egui's image loaders here only do SVG).
@@ -406,21 +412,6 @@ fn nav_row_sense(ui: &mut egui::Ui, selected: bool, text: &str, sense: egui::Sen
         ui.painter().rect_stroke(rect, 12., egui::Stroke::new(1.5_f32, p.accent), egui::StrokeKind::Inside);
     }
     r
-}
-/// A small icon button with its name written beside it.
-fn labeled(ui: &mut egui::Ui, icon: &str, text: &str, tip: &str, on: bool) -> egui::Response {
-    let p = pal();
-    let font = egui::FontId::proportional(12.5);
-    let tw = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), p.text).size().x;
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(tw + 30., 28.), egui::Sense::click());
-    if on || r.hovered() {
-        let fill = if on { p.sel } else { m3::over(ui.visuals().panel_fill, p.text, 0.08) };
-        ui.painter().rect_filled(rect, 14., fill);
-    }
-    let c = if on { p.on_sel } else if r.hovered() { p.text } else { p.muted };
-    egui::Image::new(svg(icon)).tint(c).paint_at(ui, Rect::from_center_size(Pos2::new(rect.left() + 13., rect.center().y), Vec2::splat(15.)));
-    ui.painter().text(Pos2::new(rect.left() + 25., rect.center().y), egui::Align2::LEFT_CENTER, text, font, c);
-    r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 /// `#tags` in a note, lowercase, once each. Headings (`# Title`) and `#` inside words don't count.
 fn tags(text: &str) -> Vec<String> {
@@ -2478,6 +2469,8 @@ struct Notebook {
     welcome: bool,
     tour: Option<usize>,
     tour_rects: [Option<Rect>; 5],
+    /// Where the status bar's top edge was last frame, so the sidebar's bottom bar lines up with it.
+    status_top: Option<f32>,
     settings: Option<Section>,
     edit_server: bool,
     server: String,
@@ -2632,6 +2625,7 @@ impl Notebook {
             welcome: false,
             tour: None,
             tour_rects: [None; 5],
+            status_top: None,
             settings: None,
             edit_server: false,
             server: String::new(),
@@ -4286,34 +4280,23 @@ impl Notebook {
                     ui.add_space(4.);
                     let collapse_now = std::mem::take(&mut self.collapse);
                     let q = self.query.to_lowercase();
-                    // Files, Search and Tags tabs, so the mode is always visible. Asking for
+                    // Files, Search, Tags and Bookmarks tabs (in the bottom bar), so the mode is
+                    // always visible. Asking for
                     // search (Ctrl+O, the ribbon, a command) or a query (a tag) opens Search.
                     if (self.focus_search || !q.is_empty()) && self.side_tab != 2 {
                         self.side_tab = 1;
                     }
                     // Only the tabs whose plugins are on.
-                    let mut opts: Vec<(u8, &str)> = Vec::new();
-                    for (id, plugin, label) in [(0, Plugin::Files, "Files"), (1, Plugin::Search, "Search"), (2, Plugin::TagsView, "Tags"), (3, Plugin::Bookmarks, "Bookmarks")] {
+                    let mut opts: Vec<(u8, &str, &str)> = Vec::new();
+                    for (id, plugin, icon, label) in [(0, Plugin::Files, "files", "Files"), (1, Plugin::Search, "search", "Search"), (2, Plugin::TagsView, "tag", "Tags"), (3, Plugin::Bookmarks, "star", "Bookmarks")] {
                         if self.on(plugin) {
-                            opts.push((id, label));
+                            opts.push((id, icon, label));
                         }
                     }
                     if !opts.iter().any(|o| o.0 == self.side_tab) {
                         self.side_tab = opts.first().map_or(0, |o| o.0);
                     }
                     ui.add_space(2.);
-                    let before = self.side_tab;
-                    if opts.len() > 1 {
-                        segmented_fill(ui, &mut self.side_tab, &opts);
-                    }
-                    if self.side_tab != before {
-                        match self.side_tab {
-                            0 | 3 => self.query.clear(),
-                            1 => self.focus_search = true,
-                            _ => {}
-                        }
-                    }
-                    ui.add_space(4.);
                     // The search field belongs to the Search tab: it shows only there.
                     // Laid out right to left so the clear button takes its space first and
                     // the field fills the rest; sizing the field from a guessed button
@@ -4350,7 +4333,10 @@ impl Notebook {
                         ui.add_space(4.);
                     }
                     let q = self.query.to_lowercase();
-                    let list_h = (ui.available_height() - 40.).max(80.);
+                    // The bottom bar sits below the line where the status bar starts.
+                    let bottom = ui.max_rect().bottom() + 8.;
+                    let line_y = self.status_top.filter(|y| *y < bottom - 20. && *y > ui.max_rect().top()).unwrap_or(bottom - 34.);
+                    let list_h = (line_y - 4. - ui.cursor().top()).max(80.);
                     egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
                         if opts.is_empty() {
                             ui.add_space(8.);
@@ -4499,26 +4485,55 @@ impl Notebook {
                             }
                         }
                     });
-                    // Bottom bar: the things the old icon ribbon held, with words.
-                    ui.separator();
-                    let bar = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        let graph = self.view == View::Graph;
-                        if self.on(Plugin::DailyNotes) && labeled(ui, "today", "Today", "Open today's daily note", false).clicked() {
-                            want_daily = true;
+                    // Bottom bar, icons only: the sidebar tabs on the left, Today, Graph and
+                    // Commands on the right. Its top line continues the status bar's.
+                    let outer = ui.max_rect().expand(8.);
+                    ui.painter().hline(outer.x_range(), line_y, ui.visuals().widgets.noninteractive.bg_stroke);
+                    let bar_rect = Rect::from_min_max(Pos2::new(ui.max_rect().left(), line_y + 1.), Pos2::new(ui.max_rect().right(), bottom));
+                    let tools = [Plugin::DailyNotes, Plugin::Graph, Plugin::CommandPalette].iter().filter(|&&pl| self.on(pl)).count();
+                    let tabs = if opts.len() > 1 { opts.len() } else { 0 };
+                    let gap = 2.;
+                    let n = (tabs + tools).max(1) as f32;
+                    // Narrow sidebars shrink the buttons instead of cutting them off.
+                    let w = ((bar_rect.width() - 8. - gap * (n - 1.)) / n).floor().clamp(18., 30.);
+                    let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    bar_ui.set_clip_rect(outer);
+                    bar_ui.spacing_mut().item_spacing.x = gap;
+                    let mut picked = None;
+                    if tabs > 0 {
+                        for (id, icon, label) in &opts {
+                            if ib_w(&mut bar_ui, icon, label, self.side_tab == *id, w).clicked() && self.side_tab != *id {
+                                picked = Some(*id);
+                            }
                         }
-                        if self.on(Plugin::Graph) && labeled(ui, "graph", "Graph", "Graph of all notes (Ctrl+G)", graph).clicked() {
-                            self.view = if graph { View::Edit } else { View::Graph };
-                        }
-                        if self.on(Plugin::CommandPalette) && labeled(ui, "pal", "Commands", "Find a note or run any command (Ctrl+K)", self.palette).clicked() {
+                    }
+                    bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Right to left: the last one is drawn first.
+                        if self.on(Plugin::CommandPalette) && ib_w(ui, "pal", "Commands: find a note or run any command (Ctrl+K)", self.palette, w).clicked() {
                             if self.palette {
                                 self.palette = false;
                             } else {
                                 self.open_palette(PalMode::All);
                             }
                         }
+                        let graph = self.view == View::Graph;
+                        if self.on(Plugin::Graph) && ib_w(ui, "graph", "Graph of all notes (Ctrl+G)", graph, w).clicked() {
+                            self.view = if graph { View::Edit } else { View::Graph };
+                        }
+                        if self.on(Plugin::DailyNotes) && ib_w(ui, "today", "Today's daily note", false, w).clicked() {
+                            want_daily = true;
+                        }
                     });
-                    self.tour_rects[0] = Some(bar.response.rect);
+                    if let Some(id) = picked {
+                        self.side_tab = id;
+                        match id {
+                            0 | 3 => self.query.clear(),
+                            1 => self.focus_search = true,
+                            _ => {}
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                    self.tour_rects[0] = Some(bar_rect);
                 });
             self.tour_rects[1] = Some(side.response.rect);
         }
@@ -4752,6 +4767,10 @@ impl Notebook {
                 });
             });
         self.tour_rects[3] = Some(status_bar.response.rect);
+        if self.status_top != Some(status_bar.response.rect.top()) {
+            self.status_top = Some(status_bar.response.rect.top());
+            ctx.request_repaint();
+        }
 
         // ---------------- central
         let central = egui::CentralPanel::default()

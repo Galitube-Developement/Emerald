@@ -121,6 +121,10 @@ pub fn viewport() -> ViewportBuilder {
     let viewport = ViewportBuilder::default().with_inner_size([1060., 720.]).with_app_id("dev.emerald.Vault").with_title("Emerald");
     // On macOS, the Dock icon comes from the app bundle's AppIcon.icns. Setting a
     // runtime window icon here overrides it with the generic window PNG in the Dock.
+    // Leaving it unset is no better: eframe then puts its own "e" icon in the Dock.
+    // An empty icon is the one value that makes eframe leave the Dock icon alone.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
     #[cfg(not(target_os = "macos"))]
     let viewport = {
         static ICON: std::sync::OnceLock<Arc<egui::IconData>> = std::sync::OnceLock::new();

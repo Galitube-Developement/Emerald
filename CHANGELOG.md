@@ -23,6 +23,8 @@ with notes from `## Unreleased`.
 - After you connect a vault to a server, Emerald asks **Use this vault with AI?**: **Use with AI**, **Not now**, or **Not now and stop reminding**. The AI connection now works per vault: in Settings › Experimental choose **Only the vaults I choose** (tick each one) or **Every vault**. Connections set up before keep using every vault.
 - New Windows installer: choose where Emerald is installed and where your vaults are saved. Updates keep both folders and still install in the background.
 - Choose the folder for new and downloaded vaults in **Settings › Vaults › Folder for new vaults**, or from the welcome window on first start (all desktop systems).
+- The sidebar's bottom bar holds everything as icons: Files, Search, Tags and Bookmarks on the left, Today, Graph and Commands on the right. Hover one to see its name. Its top line now continues the status bar's.
+- macOS: the Dock keeps the Emerald icon while Emerald is open, instead of switching to a plain "e".
 - Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
 
 ## 2.4.6
