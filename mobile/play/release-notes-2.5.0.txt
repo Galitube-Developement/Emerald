@@ -1,0 +1,12 @@
+<de-DE>
+Zurück-Taste:
+• Die Zurück-Taste schließt die App nicht mehr unerwartet. Sie führt erst Schritt für Schritt zurück zum Startbildschirm.
+• Dort fragt Emerald, ob du die App schließen willst: Ein zweiter Druck innerhalb von zwei Sekunden schließt sie.
+Fehler und Wünsche bitte über den Feedback-Link melden.
+</de-DE>
+<en-US>
+Back button:
+• The back button no longer closes the app by surprise. It first steps back to the home screen.
+• There, Emerald asks first: a second press within two seconds closes the app.
+Please report bugs and ideas through the feedback link.
+</en-US>

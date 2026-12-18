@@ -1,8 +1,9 @@
 name: Google Play bundle
 # Builds the Google Play version of the Android app (mobile/build-apk.sh with STORE=play):
-# a signed app bundle without the in-app updater. Push a tag such as play/v2.4.0 (or run it
-# from the Actions tab once this file is on the default branch), download the artifact and
-# upload it to a testing track in the Play Console.
+# a signed app bundle without the in-app updater. Beta and Stable releases get one from
+# packages.yml, which also uploads it to the closed test; this workflow is for the odd extra
+# build. Push a tag such as play/v2.4.0 (or run it from the Actions tab), download the
+# artifact and upload it to a testing track in the Play Console.
 on:
   push:
     tags: ['play/v*']
@@ -31,12 +32,12 @@ jobs:
           cache: npm
           cache-dependency-path: mobile/package-lock.json
       # A tag play/v2.4.0 gives version 2.4.0.
-      - run: VERSION="${VERSION#play/v}" bash mobile/build-apk.sh
+      # Play refuses a version code it has seen and wants each one higher than the last.
+      # Minutes since 1970 grow with every build, here and in packages.yml alike.
+      - run: VERSION="${VERSION#play/v}" VERSION_CODE=$(( $(date +%s) / 60 )) bash mobile/build-apk.sh
         env:
           STORE: play
           VERSION: ${{ inputs.version || github.ref_name }}
-          # Play refuses a version code it has seen before; this workflow's run number grows.
-          VERSION_CODE: ${{ github.run_number }}
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
