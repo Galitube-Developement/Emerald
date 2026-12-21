@@ -2,7 +2,7 @@
 Type=Application
 Name=Emerald
 Exec=emerald %u
-MimeType=x-scheme-handler/emerald;
+MimeType=x-scheme-handler/emerald;text/markdown;
 Categories=Office;TextEditor;
 Terminal=false
 Icon=dev.emerald.Vault

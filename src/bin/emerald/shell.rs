@@ -266,6 +266,8 @@ impl Shell {
         }
     }
     fn focus(&self, ctx: &egui::Context, id: ViewportId) {
+        #[cfg(target_os = "macos")]
+        mac::unhide();
         ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(id, ViewportCommand::Focus);
     }
@@ -383,6 +385,18 @@ impl eframe::App for Shell {
             nb.closing
         };
         self.keep_geometry(ctx, closing);
+        // On macOS, closing the last window keeps Emerald open, like other Mac apps: it hides
+        // (the notes are saved already) and comes back when its Dock icon is clicked. Cmd+Q,
+        // the menu's Quit and installing an update still quit.
+        #[cfg(target_os = "macos")]
+        let closing = if closing && self.wins.len() == 1 && !quitting && !ctx.input(|i| i.modifiers.mac_cmd && i.key_down(egui::Key::Q)) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.wins[0].nb.lock().unwrap().closing = false;
+            mac::hide();
+            false
+        } else {
+            closing
+        };
         if closing && (self.wins.len() == 1 || quitting) {
             // The last window closes and the window loop ends. On Windows a closed window is
             // only destroyed once the loop runs again, which background sync doesn't do: hide
@@ -446,5 +460,32 @@ impl eframe::App for Shell {
         }
         *OPEN.lock().unwrap() = open;
         *NOTES.lock().unwrap() = notes;
+    }
+}
+
+/// Hiding and showing the whole app on macOS, the way the red button of a Mac app's last
+/// window does. A hidden app comes back when its Dock icon is clicked.
+#[cfg(target_os = "macos")]
+mod mac {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    fn app() -> *mut AnyObject {
+        unsafe { msg_send![class!(NSApplication), sharedApplication] }
+    }
+    pub fn hide() {
+        let app = app();
+        if !app.is_null() {
+            unsafe {
+                let _: () = msg_send![app, hide: std::ptr::null_mut::<AnyObject>()];
+            }
+        }
+    }
+    pub fn unhide() {
+        let app = app();
+        if !app.is_null() {
+            unsafe {
+                let _: () = msg_send![app, unhide: std::ptr::null_mut::<AnyObject>()];
+            }
+        }
     }
 }

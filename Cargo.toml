@@ -54,6 +54,10 @@ tray-icon = "0.21"
 winreg = "0.55"
 windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Hides the app when its last window closes (see shell.rs), as macOS apps do.
+objc2 = "0.5"
+
 [dev-dependencies]
 # Decodes QR codes in tests, to prove the pairing QR scans back to its link.
 rqrr = "0.9"

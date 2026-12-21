@@ -25,6 +25,11 @@ with notes from `## Unreleased`.
 - Choose the folder for new and downloaded vaults in **Settings › Vaults › Folder for new vaults**, or from the welcome window on first start (all desktop systems).
 - The sidebar's bottom bar holds everything as icons: Files, Search, Tags and Bookmarks on the left, Today, Graph and Commands on the right. Hover one to see its name. Its top line now continues the status bar's.
 - macOS: the Dock keeps the Emerald icon while Emerald is open, instead of switching to a plain "e".
+- Open a Markdown file straight from your file manager: right-click a `.md` file › **Open with › Emerald** (Windows, Linux). It opens on its own in a small window to read, edit or view side by side (Ctrl+E), and saves back to that file. Your vaults, sync and the AI connection don't see it. Not yet on macOS.
+- Right-click a note or folder › **Copy path** copies its full path on disk.
+- The editor keeps the line you're writing in view, with some room below it, also when Enter continues a list or Tab indents. If you scrolled away, typing brings you back.
+- New look for the note tabs: they sit right on the line under them, and the open note's tab is marked with an accent line.
+- macOS: closing the last window keeps Emerald running and hides it, like other Mac apps; click the Dock icon to bring it back. Cmd+Q quits. (Not yet tried on a Mac.)
 - Android: the back button no longer closes the app by surprise. It steps back to the home screen first; there, it asks you to press back again, and a second press within two seconds closes Emerald.
 - Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
 

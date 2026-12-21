@@ -84,8 +84,12 @@ def package(binary, stage):
     elif system == "Windows":
         upgrade = uuid.uuid5(uuid.NAMESPACE_DNS, binary+".dev.emerald")
         shortcut = ('<Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Emerald" Advertise="yes" Icon="EmeraldIcon.ico" IconIndex="0"/>' if client else '')
+        # Markdown files list Emerald under "Open with" (it doesn't take over as the default app);
+        # one opens on its own in a small window, outside any vault.
+        markdown = ('<RegistryKey Root="HKCR" Key="Emerald.Markdown"><RegistryValue Type="string" Value="Markdown file"/><RegistryKey Key="DefaultIcon"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot;,0"/></RegistryKey><RegistryKey Key="shell\\open\\command"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/></RegistryKey></RegistryKey>'
+                    + ''.join(f'<RegistryKey Root="HKCR" Key="{ext}\\OpenWithProgids"><RegistryValue Name="Emerald.Markdown" Type="string" Value=""/></RegistryKey>' for ext in ('.md', '.markdown')))
         # The client opens emerald://pair and emerald://connect links from shops and other devices.
-        scheme = ('<Component Id="UrlScheme" Guid="*"><RegistryKey Root="HKCR" Key="emerald"><RegistryValue Type="string" Value="URL:Emerald" KeyPath="yes"/><RegistryValue Name="URL Protocol" Type="string" Value=""/><RegistryKey Key="DefaultIcon"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot;,0"/></RegistryKey><RegistryKey Key="shell\\open\\command"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/></RegistryKey></RegistryKey></Component>' if client else '')
+        scheme = ('<Component Id="UrlScheme" Guid="*"><RegistryKey Root="HKCR" Key="emerald"><RegistryValue Type="string" Value="URL:Emerald" KeyPath="yes"/><RegistryValue Name="URL Protocol" Type="string" Value=""/><RegistryKey Key="DefaultIcon"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot;,0"/></RegistryKey><RegistryKey Key="shell\\open\\command"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/></RegistryKey></RegistryKey>' + markdown + '</Component>' if client else '')
         scheme_ref = '<ComponentRef Id="UrlScheme"/>' if client else ''
         # Where Emerald is installed and (client) where vaults go: asked in the setup wizard and
         # saved in the registry. The next installer, a silent update too, reads them back

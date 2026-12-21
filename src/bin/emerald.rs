@@ -9,6 +9,8 @@ use notify::Watcher;
 mod background;
 #[path = "emerald/instance.rs"]
 mod instance;
+#[path = "emerald/fileview.rs"]
+mod fileview;
 #[path = "emerald/login.rs"]
 mod login;
 #[path = "emerald/shell.rs"]
@@ -65,7 +67,8 @@ struct Args {
     #[arg(long, hide = true)]
     login: bool,
     /// An emerald://pair or emerald://connect link, as a shop or another device hands out.
-    /// It fills in Settings › Sync; nothing connects until you confirm.
+    /// It fills in Settings › Sync; nothing connects until you confirm. A Markdown file
+    /// instead opens on its own in a small window, outside any vault.
     link: Option<String>,
 }
 /// Set when Emerald closes to install an update: nothing may keep running then.
@@ -115,6 +118,11 @@ fn startup_vault() -> PathBuf {
 const VSYNC: bool = !cfg!(target_os = "linux");
 fn main() -> eframe::Result<()> {
     let args = Args::parse();
+    // A file opened from the file manager gets its own window and process. It shares nothing
+    // with the vaults, so it doesn't need (or wait for) the running Emerald.
+    if let Some(file) = args.link.as_deref().and_then(fileview::file_arg) {
+        return fileview::run(file);
+    }
     let background = args.background || (args.login && background::wanted(&load_json(prefs_file())));
     let vault = args.vault.map(|p| std::path::absolute(&p).unwrap_or(p));
     // One Emerald per user: if one runs, it opens the window and this start ends here.
@@ -913,6 +921,8 @@ const READABLE: f32 = 760.;
 const SPLIT_PAD: i8 = 24;
 /// Body text size in the editor.
 const EDITOR_SIZE: f32 = 14.5;
+/// Height of the row of note tabs.
+const TAB_H: f32 = 34.;
 /// Lay out Markdown source with its syntax highlighted. The text itself is unchanged, so
 /// cursor positions stay the same as in plain text.
 fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
@@ -2178,6 +2188,8 @@ enum Act {
     NewIn(String),
     RenameFolder(String),
     Reveal(String),
+    /// Copy a note's or folder's full path on disk.
+    CopyPath(String),
     /// Open an attachment (image, PDF…) in the system's own app.
     OpenFile(String),
     /// Move a note, or a folder (ending in `/`), into a folder (`""` is the top level).
@@ -2300,6 +2312,10 @@ impl Tree {
                     *act = Some(Act::Move(full.clone()));
                     ui.close_menu();
                 }
+                if ui.button("Copy path").clicked() {
+                    *act = Some(Act::CopyPath(full.clone()));
+                    ui.close_menu();
+                }
                 if ui.button("Reveal in file manager").clicked() {
                     *act = Some(Act::Reveal(full.clone()));
                     ui.close_menu();
@@ -2337,6 +2353,7 @@ impl Tree {
                     ui.ctx().copy_text(format!("[[{}]]", stem(full)));
                     ui.close_menu();
                 }
+                pick(ui, "Copy path", Act::CopyPath(full.clone()));
                 pick(ui, "Reveal in file manager", Act::Reveal(full.clone()));
                 ui.separator();
                 if ui.button(egui::RichText::new("Move to Trash").color(pal().red)).clicked() {
@@ -4806,50 +4823,84 @@ impl Notebook {
                     }
                     self.slide = None;
                 }
-                // Tabs scroll sideways instead of pushing the rest of the window.
+                // Tabs scroll sideways instead of pushing the rest of the window. They stand on
+                // the line under them: the open note's tab is filled down to it and marked by an
+                // accent bar lying on the line, so tabs and line meet with no gap.
                 let mut close: Option<String> = None;
-                egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ib(ui, "side", if self.sidebar { "Hide the sidebar (Ctrl+\\)" } else { "Show the sidebar (Ctrl+\\)" }, false).clicked() {
-                            self.sidebar = !self.sidebar;
-                        }
-                        for tab in self.tabs.clone() {
-                            let mut title = leaf(&tab).to_owned();
-                            if title.chars().count() > 22 {
-                                title = title.chars().take(21).collect::<String>() + "…";
+                let mut active_x: Option<egui::Rangef> = None;
+                let tabs_out = egui::ScrollArea::horizontal()
+                    .id_salt("tabs")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(2., 0.);
+                        let row = ui.horizontal(|ui| {
+                            ui.set_min_height(TAB_H);
+                            if ib(ui, "side", if self.sidebar { "Hide the sidebar (Ctrl+\\)" } else { "Show the sidebar (Ctrl+\\)" }, false).clicked() {
+                                self.sidebar = !self.sidebar;
                             }
-                            if self.doc.dirty && tab == self.doc.name {
-                                title.push_str(" ●")
+                            ui.add_space(4.);
+                            for tab in self.tabs.clone() {
+                                let mut title = leaf(&tab).to_owned();
+                                if title.chars().count() > 22 {
+                                    title = title.chars().take(21).collect::<String>() + "…";
+                                }
+                                if self.doc.dirty && tab == self.doc.name {
+                                    title.push_str(" ●")
+                                }
+                                let active = tab == self.doc.name;
+                                let back = ui.painter().add(egui::Shape::Noop);
+                                let f = egui::Frame::new()
+                                    .inner_margin(egui::Margin { left: 12, right: 6, top: 0, bottom: 0 })
+                                    .show(ui, |ui| {
+                                        ui.set_min_height(TAB_H);
+                                        ui.spacing_mut().item_spacing.x = 6.;
+                                        let l = ui.add(egui::Label::new(egui::RichText::new(title).color(if active { p.text } else { p.muted })).selectable(false).sense(egui::Sense::click()));
+                                        let l = l.on_hover_text(stem(&tab)).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if l.clicked() {
+                                            act = Some(Act::Open(tab.clone()));
+                                        }
+                                        if l.middle_clicked() {
+                                            close = Some(tab.clone());
+                                        }
+                                        if ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Close tab (Ctrl+W)").clicked() {
+                                            close = Some(tab.clone());
+                                        }
+                                    });
+                                let r = f.response.interact(egui::Sense::click());
+                                if r.clicked() {
+                                    act = Some(Act::Open(tab.clone()));
+                                }
+                                if r.middle_clicked() {
+                                    close = Some(tab.clone());
+                                }
+                                let fill = if active { p.side } else if r.hovered() { p.hover } else { Color32::TRANSPARENT };
+                                ui.painter().set(back, egui::Shape::rect_filled(f.response.rect, egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, fill));
+                                if active {
+                                    active_x = Some(f.response.rect.x_range());
+                                }
                             }
-                            let active = tab == self.doc.name;
-                            egui::Frame::new()
-                                .fill(if active { p.side } else { Color32::TRANSPARENT })
-                                .corner_radius(egui::CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 })
-                                .inner_margin(egui::Margin::symmetric(12, 5))
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.;
-                                    let l = ui.add(egui::Label::new(egui::RichText::new(title).color(if active { p.text } else { p.muted })).selectable(false).sense(egui::Sense::click()));
-                                    let l = l.on_hover_text(stem(&tab));
-                                    if l.clicked() {
-                                        act = Some(Act::Open(tab.clone()));
-                                    }
-                                    if l.middle_clicked() {
-                                        close = Some(tab.clone());
-                                    }
-                                    if ui.add(egui::Button::new(muted("×")).frame(false)).on_hover_text("Close tab (Ctrl+W)").clicked() {
-                                        close = Some(tab.clone());
-                                    }
-                                });
-                        }
-                        if ui.add(egui::Button::new(egui::RichText::new("+").size(16.).color(p.muted)).frame(false)).on_hover_text("New note (Ctrl+N)").clicked() {
-                            want_new = Some(String::new());
-                        }
+                            ui.add_space(2.);
+                            if ui.add(egui::Button::new(egui::RichText::new("+").size(16.).color(p.muted)).frame(false)).on_hover_text("New note (Ctrl+N)").clicked() {
+                                want_new = Some(String::new());
+                            }
+                        });
+                        row.response.rect
                     });
-                });
                 if let Some(t) = close {
                     result = self.close_tab(&t);
                 }
-                ui.separator();
+                // The line under the tabs, across the whole note area, and the open tab's bar on it.
+                let clip = tabs_out.inner_rect;
+                let y = tabs_out.inner.bottom();
+                let full = egui::Rangef::new(ui.max_rect().left(), ui.max_rect().right());
+                ui.painter().hline(full, y - 0.5, egui::Stroke::new(1_f32, p.line));
+                if let Some(x) = active_x {
+                    let x = egui::Rangef::new(x.min.max(clip.left()), x.max.min(clip.right()));
+                    if x.max > x.min {
+                        ui.painter().rect_filled(Rect::from_x_y_ranges(x, egui::Rangef::new(y - 2., y)), 0., p.accent);
+                    }
+                }
+                ui.add_space(6.);
                 if self.doc.name.is_empty() {
                     // The start page: the vault, shortcuts as M3 tonal buttons, and the notes
                     // edited last, like the home screen of the Android app.
@@ -5203,6 +5254,11 @@ impl Notebook {
                 Act::MoveTo(item, folder) => self.move_item(&item, &folder),
                 Act::Share(n) => self.start_share(n),
                 Act::Reveal(n) => target(&self.vault.root, n.trim_end_matches('/')).map(|p| reveal(&p)),
+                Act::CopyPath(n) => target(&self.vault.root, n.trim_end_matches('/')).map(|p| {
+                    let p = plain_path(&p).display().to_string();
+                    ctx.copy_text(p.clone());
+                    self.say(format!("Copied {p}"));
+                }),
                 Act::OpenFile(n) => match target(&self.vault.root, &n) {
                     Ok(p) if p.is_file() => {
                         open_file(&p);
@@ -5879,6 +5935,14 @@ impl Notebook {
         if let Some(s) = jumped {
             let at = out.galley.pos_from_cursor(&out.galley.from_ccursor(egui::text::CCursor::new(s)));
             ui.scroll_to_rect(at.translate(out.galley_pos.to_vec2()), Some(egui::Align::Center));
+        } else if r.has_focus() && self.doc.text != cur_text {
+            // Keep the line being written in view, with a little room below it. egui only does
+            // this for its own edits, not for Enter continuing a list, Tab, or a picked link,
+            // and only up to the very edge. Typing after scrolling away brings it back too.
+            if let Some(c) = out.cursor_range {
+                let at = out.galley.pos_from_cursor(&c.primary).translate(out.galley_pos.to_vec2());
+                ui.scroll_to_rect(at.expand2(Vec2::new(0., EDITOR_SIZE * 2.)), None);
+            }
         }
         if r.has_focus() {
             if let Some(c) = out.cursor_range {

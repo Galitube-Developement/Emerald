@@ -1181,6 +1181,7 @@ dependencies = [
  "image",
  "material-colors",
  "notify",
+ "objc2 0.5.3",
  "pulldown-cmark",
  "qrcode",
  "rand 0.8.8",
