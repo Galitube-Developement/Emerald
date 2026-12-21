@@ -4866,14 +4866,7 @@ impl Notebook {
                                             close = Some(tab.clone());
                                         }
                                     });
-                                let r = f.response.interact(egui::Sense::click());
-                                if r.clicked() {
-                                    act = Some(Act::Open(tab.clone()));
-                                }
-                                if r.middle_clicked() {
-                                    close = Some(tab.clone());
-                                }
-                                let fill = if active { p.side } else if r.hovered() { p.hover } else { Color32::TRANSPARENT };
+                                let fill = if active { p.side } else if ui.rect_contains_pointer(f.response.rect) { p.hover } else { Color32::TRANSPARENT };
                                 ui.painter().set(back, egui::Shape::rect_filled(f.response.rect, egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, fill));
                                 if active {
                                     active_x = Some(f.response.rect.x_range());

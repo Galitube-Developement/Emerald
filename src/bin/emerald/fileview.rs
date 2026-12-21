@@ -156,13 +156,43 @@ impl FileView {
     fn preview(&mut self, ui: &mut egui::Ui) {
         reading_style(ui);
         let md = wiki_to_md(&strip_block_ids(strip_front_matter(&self.text)));
-        if let Some(k) = show_markdown(ui, &mut self.cache, &md, true) {
+        // [[links]] become emerald: links in the preview. Catch them here, or the system
+        // would hand them to Emerald's emerald:// handler.
+        let targets = unique_raw_links(&self.text);
+        for t in &targets {
+            self.cache.add_link_hook(format!("emerald:{t}"));
+        }
+        let clicked = show_markdown(ui, &mut self.cache, &md, true);
+        for t in targets {
+            if self.cache.get_link_hook(&format!("emerald:{t}")) == Some(true) {
+                self.follow(&t);
+            }
+        }
+        if let Some(k) = clicked {
             let body = self.text.len() - strip_front_matter(&self.text).len();
             if let Some(at) = emerald::markdown::task_marks(&self.text[body..]).get(k).map(|a| body + a) {
                 let mark = if self.text.as_bytes()[at] == b' ' { "x" } else { " " };
                 self.text.replace_range(at..at + 1, mark);
                 self.last_edit = Some(Instant::now());
             }
+        }
+    }
+    /// A [[link]] in the preview: open the file it names next to this one, in its own window.
+    fn follow(&mut self, raw: &str) {
+        let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let file = match attachment(raw) {
+            Some(f) => dir.join(f),
+            None => match split_target(raw).0 {
+                Some(n) => dir.join(note_name(&n)),
+                None => return,
+            },
+        };
+        if !file.is_file() {
+            self.error = Some(format!("There's no file {} next to this one.", file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        } else if attachment(raw).is_some() {
+            open_file(&file);
+        } else if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg(&file).spawn();
         }
     }
     fn editor(&mut self, ui: &mut egui::Ui) {
