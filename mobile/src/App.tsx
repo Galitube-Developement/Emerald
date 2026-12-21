@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, PLAY, type AppView } from "./api";
+import { api, openedFile, PLAY, type AppView, type OpenedFile } from "./api";
 import { Compare } from "./components/Compare";
+import { FileView } from "./components/FileView";
 import { BrowsePage, HomeLevel, useEdgeSwipe } from "./components/Browse";
 import { Graph } from "./components/Graph";
 import { LinksSheet, Peek } from "./components/LinksSheet";
@@ -34,6 +35,40 @@ function bootTheme() {
 bootTheme();
 
 function Boot() {
+  const file = useOpenedFile();
+  return (
+    <>
+      <Vaults />
+      {file.current && <FileView key={file.current.uri + file.n} file={file.current} onClose={file.close} />}
+    </>
+  );
+}
+
+/** A Markdown file another app handed over: asked for at start, and each time Emerald comes
+ *  back to the front (Android delivers a new one to the running app). */
+function useOpenedFile() {
+  const ui = useUI();
+  const [current, setCurrent] = useState<OpenedFile | null>(null);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    const ask = () =>
+      openedFile()
+        .then((f) => {
+          if (f) {
+            setCurrent(f);
+            setN((x) => x + 1);
+          }
+        })
+        .catch((e) => ui.error(e));
+    void ask();
+    const back = () => document.visibilityState === "visible" && void ask();
+    document.addEventListener("visibilitychange", back);
+    return () => document.removeEventListener("visibilitychange", back);
+  }, []);
+  return { current, n, close: () => setCurrent(null) };
+}
+
+function Vaults() {
   const [view, setView] = useState<AppView | null>(null);
   const load = async () => {
     await api.vaultRestore().catch(() => null);

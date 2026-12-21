@@ -30,6 +30,7 @@ with notes from `## Unreleased`.
 - The editor keeps the line you're writing in view, with some room below it, also when Enter continues a list or Tab indents. If you scrolled away, typing brings you back.
 - New look for the note tabs: they sit right on the line under them, and the open note's tab is marked with an accent line.
 - macOS: closing the last window keeps Emerald running and hides it, like other Mac apps; click the Dock icon to bring it back. Cmd+Q quits. (Not yet tried on a Mac.)
+- Android: open Markdown files from other apps. In your file manager choose **Open with › Emerald**: the file shows over the app, where you can read it, tick its tasks and edit it. Changes are saved back to that file; nothing is copied into a vault or synced.
 - Android: the back button no longer closes the app by surprise. It steps back to the home screen first; there, it asks you to press back again, and a second press within two seconds closes Emerald.
 - Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
 

@@ -258,6 +258,19 @@ To release, list the changes under `## Unreleased` in [CHANGELOG.md](CHANGELOG.m
 
 ---
 
+## 🌍 Translations
+
+Emerald is in English for now. Translations for the desktop and Android apps are planned. This table shows how far each language has got:
+
+| Language | Desktop | Android |
+|---|---|---|
+| English | ![100%](https://img.shields.io/badge/100%25-2ecc71) | ![100%](https://img.shields.io/badge/100%25-2ecc71) |
+| Deutsch | ![0%](https://img.shields.io/badge/0%25-planned-555) | ![0%](https://img.shields.io/badge/0%25-planned-555) |
+
+Want Emerald in your language? [Open an issue](https://github.com/Galitube-Developement/Emerald/issues) and say which one.
+
+---
+
 ## 🧭 Current scope
 
 **Available now:** the native desktop editor, local folders, Markdown preview, note links, backlinks, graph, search, daily notes and automatic self-hosted sync. The client currently loads the Markdown text of the vault to search and build links.

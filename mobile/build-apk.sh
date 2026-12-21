@@ -66,6 +66,12 @@ if [[ -z "$play" ]]; then
   grep -q REQUEST_INSTALL_PACKAGES "$manifest" ||
     sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' "$manifest"
 fi
+# Markdown files opened from other apps (android/OpenFilePlugin.kt): Emerald is offered for
+# Markdown and plain text files in "Open with", next to the other text editors.
+kotlin OpenFilePlugin.kt
+grep -q 'text/markdown' "$manifest" ||
+  sed -i '0,/<\/activity>/s#</activity>#    <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <action android:name="android.intent.action.EDIT" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <data android:scheme="content" />\n                <data android:scheme="file" />\n                <data android:mimeType="text/markdown" />\n                <data android:mimeType="text/x-markdown" />\n                <data android:mimeType="text/plain" />\n            </intent-filter>\n        </activity>#' "$manifest"
+grep -q 'text/markdown' "$manifest"
 # The scanner's flashlight, which needs CameraX at compile time (the scanner plugin brings
 # the same version at run time).
 kotlin TorchPlugin.kt
@@ -77,6 +83,7 @@ grep -q 'cache-path' src-tauri/gen/android/app/src/main/res/xml/file_paths.xml
 # Tauri finds the plugin and its arguments by name, so the release shrinker must keep them.
 printf '%s\n' "-keep class $pkg.InstallerPlugin { *; }" "-keep class $pkg.InstallArgs { *; }" \
   "-keep class $pkg.TorchPlugin { *; }" "-keep class $pkg.TorchArgs { *; }" \
+  "-keep class $pkg.OpenFilePlugin { *; }" "-keep class $pkg.SaveFileArgs { *; }" \
   >> src-tauri/gen/android/app/proguard-rules.pro
 # The QR scanner's ML Kit starts its parts by reflection, through their no-argument
 # constructors. R8 (full mode) drops those constructors, ML Kit then never starts and the

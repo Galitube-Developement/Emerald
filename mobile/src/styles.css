@@ -2154,3 +2154,33 @@ html.scanning body > *:not(.scanner) {
   font: 500 13px/18px var(--font);
   color: rgba(255, 255, 255, 0.85);
 }
+
+/* A file opened from another app (components/FileView.tsx), over everything else. */
+.file-view {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-surface);
+}
+.file-problem {
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  border-radius: var(--shape-xs);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  font-size: 13px;
+}
+.file-editor {
+  width: 100%;
+  min-height: 70vh;
+  box-sizing: border-box;
+  border: 0;
+  outline: 0;
+  resize: none;
+  padding: 8px 16px 40vh;
+  background: transparent;
+  color: var(--md-on-surface);
+  font: 400 16px/1.6 var(--font);
+}

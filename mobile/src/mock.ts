@@ -1,6 +1,8 @@
 // An in-memory stand-in for the Rust side, for working on the interface in a plain browser:
 // `npm run dev:mock`, then open http://localhost:1420. Never part of the app build.
 import { mockIPC } from "@tauri-apps/api/mocks";
+/** The ?openfile sample file is handed over once, like Android does. */
+let openedShown = false;
 
 const files = new Map<string, { text: string; modified: number }>();
 const now = Date.now();
@@ -141,6 +143,14 @@ export function installMock() {
           const t = setTimeout(() => resolve({ content: "emerald://pair?server=http%3A%2F%2F192.168.1.20%3A7878&code=K7QM-9XAT&vault=Work", format: "QR_CODE" }), 3000);
           cancelScan = () => (clearTimeout(t), reject("cancelled"));
         });
+      // A file "opened from another app": add ?openfile to the dev server's address.
+      case "opened_file":
+        if (!location.search.includes("openfile") || openedShown) return null;
+        openedShown = true;
+        return { uri: "content://downloads/1", name: "Shopping list.md", text: "# Shopping list\n\nFrom the *Files* app.\n\n- [ ] Milk\n- [x] Bread\n\nSee [[Recipes]].\n", writable: true };
+      case "save_opened_file":
+        console.log("saved opened file", args);
+        return null;
       case "torch":
         return { on: !!(args as { on?: boolean }).on, available: true };
       case "plugin:barcode-scanner|cancel":

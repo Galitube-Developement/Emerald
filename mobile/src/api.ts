@@ -224,3 +224,20 @@ export async function cancelScan(): Promise<void> {
 export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
+
+/** A Markdown file another app asked Emerald to open (Android's "Open with"). It isn't in
+ *  any vault: it is read from and saved back to that app's file. */
+export interface OpenedFile {
+  uri: string;
+  name: string;
+  text: string;
+  /** False when the app that handed it over only allows reading. */
+  writable: boolean;
+}
+/** The file waiting to be shown, once; null when there is none. */
+export function openedFile(): Promise<OpenedFile | null> {
+  return invoke("opened_file");
+}
+export function saveOpenedFile(uri: string, text: string): Promise<void> {
+  return invoke("save_opened_file", { uri, text });
+}

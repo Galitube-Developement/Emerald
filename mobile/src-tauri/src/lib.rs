@@ -710,6 +710,61 @@ fn torch(handle: tauri::AppHandle, on: bool) -> Result<TorchState, String> {
     }
 }
 
+#[cfg(target_os = "android")]
+struct OpenFile(tauri::plugin::PluginHandle<tauri::Wry>);
+
+/// Markdown files opened from other apps. The Kotlin half (android/OpenFilePlugin.kt,
+/// copied by build-apk.sh) takes the file Android hands over and reads and writes it.
+#[cfg(target_os = "android")]
+fn open_file_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("openfile")
+        .setup(|app, api| {
+            let h = api.register_android_plugin(ANDROID_PACKAGE, "OpenFilePlugin")?;
+            app.manage(OpenFile(h));
+            Ok(())
+        })
+        .build()
+}
+
+/// A file another app asked Emerald to open, outside any vault.
+#[derive(Serialize, Deserialize, Default)]
+struct OpenedFile {
+    uri: Option<String>,
+    name: Option<String>,
+    text: Option<String>,
+    writable: Option<bool>,
+}
+
+/// The file waiting to be shown, once: later calls answer with no file until another one
+/// is handed over.
+#[tauri::command]
+fn opened_file(handle: tauri::AppHandle) -> Result<Option<OpenedFile>, String> {
+    #[cfg(target_os = "android")]
+    {
+        let f: OpenedFile = handle.state::<OpenFile>().0.run_mobile_plugin("pending", serde_json::json!({})).map_err(|e| e.to_string())?;
+        Ok(f.uri.is_some().then_some(f))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = handle;
+        Ok(None)
+    }
+}
+
+/// Write an opened file back where it came from.
+#[tauri::command]
+fn save_opened_file(handle: tauri::AppHandle, uri: String, text: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        handle.state::<OpenFile>().0.run_mobile_plugin::<serde_json::Value>("save", serde_json::json!({ "uri": uri, "text": text })).map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (handle, uri, text);
+        Err("Opening files from other apps works on Android only.".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
@@ -720,7 +775,7 @@ pub fn run() {
     }
     #[cfg(target_os = "android")]
     {
-        builder = builder.plugin(torch_plugin());
+        builder = builder.plugin(torch_plugin()).plugin(open_file_plugin());
     }
     #[cfg(all(target_os = "android", not(play)))]
     {
@@ -736,6 +791,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             torch,
+            opened_file,
+            save_opened_file,
             app_state,
             vault_restore,
             vault_open,

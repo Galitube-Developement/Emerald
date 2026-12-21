@@ -1,12 +1,12 @@
 <de-DE>
-Zurück-Taste:
-• Die Zurück-Taste schließt die App nicht mehr unerwartet. Sie führt erst Schritt für Schritt zurück zum Startbildschirm.
-• Dort fragt Emerald, ob du die App schließen willst: Ein zweiter Druck innerhalb von zwei Sekunden schließt sie.
+Neu:
+• Markdown-Dateien aus anderen Apps öffnen: In der Dateien-App „Öffnen mit › Emerald“ wählen. Die Datei lässt sich lesen, abhaken und bearbeiten und wird direkt dort gespeichert, ohne in einen Vault kopiert zu werden.
+• Die Zurück-Taste führt erst zum Startbildschirm; dort schließt ein zweiter Druck innerhalb von zwei Sekunden die App.
 Fehler und Wünsche bitte über den Feedback-Link melden.
 </de-DE>
 <en-US>
-Back button:
-• The back button no longer closes the app by surprise. It first steps back to the home screen.
-• There, Emerald asks first: a second press within two seconds closes the app.
+New:
+• Open Markdown files from other apps: in your Files app, choose Open with › Emerald. Read it, tick tasks and edit it; changes are saved to that file, nothing is copied into a vault.
+• The back button first steps back to the home screen; there, a second press within two seconds closes the app.
 Please report bugs and ideas through the feedback link.
 </en-US>
