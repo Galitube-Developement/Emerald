@@ -15,6 +15,8 @@ mod fileview;
 mod login;
 #[path = "emerald/shell.rs"]
 mod shell;
+#[path = "emerald/titlebar.rs"]
+mod titlebar;
 use plugins::{Plugin, PluginPrefs};
 use std::{
     collections::BTreeMap,
@@ -342,6 +344,8 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "plug" => ico!("plug"),
         "star" => ico!("star"),
         "more" => ico!("more"),
+        "min" => ico!("min"),
+        "max" => ico!("max"),
         "starred" => ico!("starred"),
         "tag" => ico!("tag"),
         "slides" => ico!("slides"),
@@ -924,12 +928,6 @@ const SPLIT_PAD: i8 = 24;
 const EDITOR_SIZE: f32 = 14.5;
 /// Height of the row of note tabs, and of the header rows of the panels beside it.
 const TAB_H: f32 = 34.;
-/// The line under a panel's header row, across the whole panel (its `margin` included), so
-/// the lines of the sidebar, the tabs and the side panels form one line across the window.
-fn header_line(ui: &egui::Ui, row: Rect, margin: f32) {
-    let r = ui.max_rect();
-    ui.painter().hline(egui::Rangef::new(r.left() - margin, r.right() + margin), row.bottom() - 0.5, egui::Stroke::new(1_f32, pal().line));
-}
 /// Lay out Markdown source with its syntax highlighted. The text itself is unchanged, so
 /// cursor positions stay the same as in plain text.
 fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
@@ -4219,6 +4217,11 @@ impl Notebook {
             result = self.close_tab(&tab);
         }
 
+        // ---------------- title bar (Windows: the window has no system title bar)
+        if titlebar::ON {
+            self.title_bar(ctx);
+        }
+
         // ---------------- sidebar
         self.tour_rects[1] = None;
         if self.sidebar {
@@ -4231,7 +4234,7 @@ impl Notebook {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     // Floating scroll bars overlay the list instead of adding width to it.
                     ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-                    let head = ui.horizontal(|ui| {
+                    ui.horizontal(|ui| {
                         ui.set_min_height(TAB_H);
                         if primary(ui, "+ New note").on_hover_text("Ctrl+N").clicked() {
                             want_new = Some(String::new());
@@ -4260,7 +4263,6 @@ impl Notebook {
                             }
                         });
                     });
-                    header_line(ui, head.response.rect, 8.);
                     ui.add_space(6.);
                     if let Some(mut name) = self.new_folder.take() {
                         let mut keep = true;
@@ -4574,7 +4576,7 @@ impl Notebook {
                 .width_range(260.0..=720.)
                 .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(14, 10)))
                 .show(ctx, |ui| {
-                    let head = ui.horizontal(|ui| {
+                    ui.horizontal(|ui| {
                         ui.set_min_height(TAB_H);
                         if !pk.back.is_empty() && ib(ui, "back", "Back", false).clicked() {
                             if let Some(pk) = self.peek.as_mut() {
@@ -4597,7 +4599,6 @@ impl Notebook {
                             });
                         });
                     });
-                    header_line(ui, head.response.rect, 14.);
                     ui.add_space(6.);
                     let f = folder_of(&pk.note);
                     if !f.is_empty() {
@@ -4667,7 +4668,7 @@ impl Notebook {
                     if !opts.iter().any(|o| o.0 == self.ctx_tab) {
                         self.ctx_tab = opts.first().map_or(0, |o| o.0);
                     }
-                    let head = ui.horizontal(|ui| {
+                    ui.horizontal(|ui| {
                         ui.set_min_height(TAB_H);
                         let opts: Vec<(u8, &str)> = opts.iter().map(|(i, l)| (*i, l.as_str())).collect();
                         let w = ui.available_width() - 34.;
@@ -4678,7 +4679,6 @@ impl Notebook {
                             }
                         });
                     });
-                    header_line(ui, head.response.rect, 12.);
                     ui.add_space(8.);
                     // Like the sidebar: the list stops at the line where the status bar starts,
                     // and that line runs on under this panel.
@@ -4843,9 +4843,8 @@ impl Notebook {
                     }
                     self.slide = None;
                 }
-                // Tabs scroll sideways instead of pushing the rest of the window. They stand on
-                // the line under them: the open note's tab is filled down to it and marked by an
-                // accent bar lying on the line, so tabs and line meet with no gap.
+                // Tabs scroll sideways instead of pushing the rest of the window. The open note's
+                // tab is filled and marked by an accent bar at its foot.
                 let mut close: Option<String> = None;
                 let mut active_x: Option<egui::Rangef> = None;
                 let tabs_out = egui::ScrollArea::horizontal()
@@ -4902,11 +4901,9 @@ impl Notebook {
                 if let Some(t) = close {
                     result = self.close_tab(&t);
                 }
-                // The line under the tabs, across the whole note area, and the open tab's bar on it.
+                // No line under the tabs, only the open tab's accent bar.
                 let clip = tabs_out.inner_rect;
                 let y = tabs_out.inner.bottom();
-                let full = egui::Rangef::new(ui.max_rect().left() - 24., ui.max_rect().right() + 24.);
-                ui.painter().hline(full, y - 0.5, egui::Stroke::new(1_f32, p.line));
                 if let Some(x) = active_x {
                     let x = egui::Rangef::new(x.min.max(clip.left()), x.max.min(clip.right()));
                     if x.max > x.min {
@@ -6119,6 +6116,34 @@ impl Notebook {
         ret
     }
 
+    /// The window's own title bar: the open note and vault in the middle, Sync and the
+    /// command palette beside the window buttons.
+    fn title_bar(&mut self, ctx: &egui::Context) {
+        let vault = self.vault.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = if self.doc.name.is_empty() { vault } else { format!("{} – {vault}", leaf(&self.doc.name)) };
+        let (sync, pal_on, pal_open) = (self.on(Plugin::Sync), self.on(Plugin::CommandPalette), self.palette && self.pal_mode == PalMode::All);
+        let (mut want_sync, mut want_pal) = (false, false);
+        titlebar::bar(ctx, &title, |ui| {
+            if pal_on && ib(ui, "pal", "Command palette (Ctrl+P)", pal_open).clicked() {
+                want_pal = true;
+            }
+            if sync && ib(ui, "sync", "Sync now", false).clicked() {
+                want_sync = true;
+            }
+        });
+        if want_pal {
+            if pal_open {
+                self.palette = false;
+            } else {
+                self.open_palette(PalMode::All);
+            }
+        }
+        if want_sync {
+            if let Err(e) = self.run_command(ctx, "sync") {
+                self.fail(e);
+            }
+        }
+    }
     fn run_command(&mut self, ctx: &egui::Context, id: &str) -> Result<()> {
         if let Some(sec) = Section::from_id(id) {
             self.settings = Some(sec);

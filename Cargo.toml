@@ -52,7 +52,7 @@ material-colors = { version = "0.4.2", optional = true }
 eframe = { version = "0.31", default-features = false, features = ["wgpu"], optional = true }
 tray-icon = "0.21"
 winreg = "0.55"
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Hides the app when its last window closes (see shell.rs), as macOS apps do.

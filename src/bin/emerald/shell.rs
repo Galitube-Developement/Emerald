@@ -104,7 +104,7 @@ impl Geometry {
 }
 /// The first window's viewport: like the others, but where and as big as it was last time.
 fn root_viewport() -> ViewportBuilder {
-    let mut v = viewport();
+    let mut v = note_viewport();
     if let Some(g) = saved_geometry() {
         if g.sized() {
             v = v.with_inner_size([g.w, g.h]).with_position([g.x, g.y]);
@@ -114,6 +114,10 @@ fn root_viewport() -> ViewportBuilder {
     v
 }
 
+/// A note window: on Windows without the system's title bar, since it draws its own.
+fn note_viewport() -> ViewportBuilder {
+    viewport().with_decorations(!titlebar::ON)
+}
 /// The window's size, icon and app ID, for the first window and every later one.
 pub fn viewport() -> ViewportBuilder {
     // On Linux the app ID (Wayland app_id, X11 WM_CLASS) must match the installed
@@ -377,6 +381,9 @@ impl eframe::App for Shell {
             let root = &self.wins[0];
             let mut nb = root.nb.lock().unwrap();
             with_data(ctx, &mut root.data.lock().unwrap(), || nb.frame(ctx));
+            if titlebar::ON {
+                titlebar::resize_edges(ctx);
+            }
             let t = title(&nb);
             if t != self.root_title {
                 ctx.send_viewport_cmd(ViewportCommand::Title(t.clone()));
@@ -440,9 +447,12 @@ impl eframe::App for Shell {
         for w in self.wins.iter().skip(1) {
             let t = title(&w.nb.lock().unwrap());
             let (nb, data) = (w.nb.clone(), w.data.clone());
-            ctx.show_viewport_deferred(w.id, viewport().with_title(t), move |ctx, _| {
+            ctx.show_viewport_deferred(w.id, note_viewport().with_title(t), move |ctx, _| {
                 let mut nb = nb.lock().unwrap();
                 with_data(ctx, &mut data.lock().unwrap(), || nb.frame(ctx));
+                if titlebar::ON {
+                    titlebar::resize_edges(ctx);
+                }
                 if nb.closing {
                     // The first window drops it from the list.
                     ctx.request_repaint_of(ViewportId::ROOT);
