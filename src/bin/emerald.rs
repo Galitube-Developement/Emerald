@@ -341,6 +341,7 @@ fn svg(name: &str) -> egui::ImageSource<'static> {
         "cmd" => ico!("cmd"),
         "plug" => ico!("plug"),
         "star" => ico!("star"),
+        "more" => ico!("more"),
         "starred" => ico!("starred"),
         "tag" => ico!("tag"),
         "slides" => ico!("slides"),
@@ -921,8 +922,14 @@ const READABLE: f32 = 760.;
 const SPLIT_PAD: i8 = 24;
 /// Body text size in the editor.
 const EDITOR_SIZE: f32 = 14.5;
-/// Height of the row of note tabs.
+/// Height of the row of note tabs, and of the header rows of the panels beside it.
 const TAB_H: f32 = 34.;
+/// The line under a panel's header row, across the whole panel (its `margin` included), so
+/// the lines of the sidebar, the tabs and the side panels form one line across the window.
+fn header_line(ui: &egui::Ui, row: Rect, margin: f32) {
+    let r = ui.max_rect();
+    ui.painter().hline(egui::Rangef::new(r.left() - margin, r.right() + margin), row.bottom() - 0.5, egui::Stroke::new(1_f32, pal().line));
+}
 /// Lay out Markdown source with its syntax highlighted. The text itself is unchanged, so
 /// cursor positions stay the same as in plain text.
 fn markdown_galley(ui: &egui::Ui, text: &str, wrap: f32) -> std::sync::Arc<egui::Galley> {
@@ -4218,14 +4225,14 @@ impl Notebook {
             let side = egui::SidePanel::left("vault")
                 .default_width(250.)
                 .width_range(180.0..=480.)
-                .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(8, 8)))
+                .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin { left: 8, right: 8, top: 10, bottom: 8 }))
                 .show(ctx, |ui| {
                     // Long names are truncated so the panel never resizes itself.
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     // Floating scroll bars overlay the list instead of adding width to it.
                     ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
-                    ui.add_space(6.);
-                    ui.horizontal(|ui| {
+                    let head = ui.horizontal(|ui| {
+                        ui.set_min_height(TAB_H);
                         if primary(ui, "+ New note").on_hover_text("Ctrl+N").clicked() {
                             want_new = Some(String::new());
                         }
@@ -4253,6 +4260,8 @@ impl Notebook {
                             }
                         });
                     });
+                    header_line(ui, head.response.rect, 8.);
+                    ui.add_space(6.);
                     if let Some(mut name) = self.new_folder.take() {
                         let mut keep = true;
                         ui.add_space(4.);
@@ -4565,7 +4574,8 @@ impl Notebook {
                 .width_range(260.0..=720.)
                 .frame(egui::Frame::new().fill(p.side).stroke(egui::Stroke::new(1.0_f32, p.line)).inner_margin(egui::Margin::symmetric(14, 10)))
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
+                    let head = ui.horizontal(|ui| {
+                        ui.set_min_height(TAB_H);
                         if !pk.back.is_empty() && ib(ui, "back", "Back", false).clicked() {
                             if let Some(pk) = self.peek.as_mut() {
                                 if let Some((n, a)) = pk.back.pop() {
@@ -4587,11 +4597,13 @@ impl Notebook {
                             });
                         });
                     });
+                    header_line(ui, head.response.rect, 14.);
+                    ui.add_space(6.);
                     let f = folder_of(&pk.note);
                     if !f.is_empty() {
                         ui.label(egui::RichText::new(f.trim_end_matches('/').replace('/', " › ")).small().color(p.muted));
+                        ui.add_space(4.);
                     }
-                    ui.separator();
                     let text = if pk.note == self.doc.name { Some(self.doc.text.clone()) } else { self.notes.get(&pk.note).cloned() };
                     let Some(text) = text else {
                         ui.add_space(8.);
@@ -4655,7 +4667,8 @@ impl Notebook {
                     if !opts.iter().any(|o| o.0 == self.ctx_tab) {
                         self.ctx_tab = opts.first().map_or(0, |o| o.0);
                     }
-                    ui.horizontal(|ui| {
+                    let head = ui.horizontal(|ui| {
+                        ui.set_min_height(TAB_H);
                         let opts: Vec<(u8, &str)> = opts.iter().map(|(i, l)| (*i, l.as_str())).collect();
                         let w = ui.available_width() - 34.;
                         ui.allocate_ui(Vec2::new(w, 28.), |ui| segmented_fill(ui, &mut self.ctx_tab, &opts));
@@ -4665,8 +4678,15 @@ impl Notebook {
                             }
                         });
                     });
+                    header_line(ui, head.response.rect, 12.);
                     ui.add_space(8.);
-                    egui::ScrollArea::vertical().id_salt("context").auto_shrink([false, false]).show(ui, |ui| match self.ctx_tab {
+                    // Like the sidebar: the list stops at the line where the status bar starts,
+                    // and that line runs on under this panel.
+                    let bottom = ui.max_rect().bottom() + 10.;
+                    let line_y = self.status_top.filter(|y| *y < bottom - 20. && *y > ui.max_rect().top()).unwrap_or(bottom - 34.);
+                    ui.painter().hline(egui::Rangef::new(ui.max_rect().left() - 12., ui.max_rect().right() + 12.), line_y, ui.visuals().widgets.noninteractive.bg_stroke);
+                    let list_h = (line_y - 4. - ui.cursor().top()).max(80.);
+                    egui::ScrollArea::vertical().id_salt("context").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| match self.ctx_tab {
                         1 => self.outline_tab(ui, &mut act),
                         2 => self.local_graph(ui, &backlinks, &mut act),
                         3 => self.footnotes_tab(ui),
@@ -4885,7 +4905,7 @@ impl Notebook {
                 // The line under the tabs, across the whole note area, and the open tab's bar on it.
                 let clip = tabs_out.inner_rect;
                 let y = tabs_out.inner.bottom();
-                let full = egui::Rangef::new(ui.max_rect().left(), ui.max_rect().right());
+                let full = egui::Rangef::new(ui.max_rect().left() - 24., ui.max_rect().right() + 24.);
                 ui.painter().hline(full, y - 0.5, egui::Stroke::new(1_f32, p.line));
                 if let Some(x) = active_x {
                     let x = egui::Rangef::new(x.min.max(clip.left()), x.max.min(clip.right()));
@@ -4982,7 +5002,11 @@ impl Notebook {
                     // Title: the note's own name, with its folder as a breadcrumb.
                     let folder = folder_of(&self.doc.name).to_owned();
                     if !folder.is_empty() {
-                        ui.label(muted(folder.trim_end_matches('/').replace('/', " › ") + " ›"));
+                        // Indented like the title and the text, which sit inside a 4 px margin.
+                        ui.horizontal(|ui| {
+                            ui.add_space(4.);
+                            ui.label(muted(folder.trim_end_matches('/').replace('/', " › ") + " ›"));
+                        });
                     }
                     let current = leaf(&self.doc.name).to_owned();
                     let hovering = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 34.)));
@@ -4991,7 +5015,92 @@ impl Notebook {
                         .stroke(egui::Stroke::new(1.0_f32, if hovering || editing { p.line } else { Color32::TRANSPARENT }))
                         .corner_radius(6)
                         .inner_margin(egui::Margin::symmetric(4, 0));
-                    let t = frame
+                    // The title and the note's buttons share one line: buttons on the right,
+                    // the title in the rest, so the title lines up with the text below.
+                    let t = ui
+                        .horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let more = egui::Button::image(egui::Image::new(svg("more")).tint(p.muted).fit_to_exact_size(Vec2::splat(18.))).frame(false).min_size(Vec2::new(30., 28.));
+                                egui::menu::menu_custom_button(ui, more, |ui| {
+                                    if ui.button("Rename").clicked() {
+                                        self.focus_title = true;
+                                        self.select_title = true;
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Move to folder…").clicked() {
+                                        self.move_win = Some((self.doc.name.clone(), folder.trim_end_matches('/').to_owned()));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Duplicate").clicked() {
+                                        act = Some(Act::Duplicate(self.doc.name.clone()));
+                                        ui.close_menu();
+                                    }
+                                    if self.on(Plugin::Templates) && ui.button("Insert template…").clicked() {
+                                        self.open_palette(PalMode::Template);
+                                        ui.close_menu();
+                                    }
+                                    if self.on(Plugin::NoteComposer) {
+                                        let sel = self.last_sel.filter(|(a, b)| a != b);
+                                        if ui.add_enabled(sel.is_some(), egui::Button::new("Extract selection to new note…")).on_disabled_hover_text("Select some text in the note first").clicked() {
+                                            self.extract = sel.map(|s| (String::new(), s));
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Merge into another note…").clicked() {
+                                            self.open_palette(PalMode::Merge);
+                                            ui.close_menu();
+                                        }
+                                    }
+                                    if self.on(Plugin::Slides) && ui.button("Present as slides").on_hover_text("Separate slides with a line holding only ---").clicked() {
+                                        self.slide = Some(0);
+                                        ui.close_menu();
+                                    }
+                                    if self.on(Plugin::FileRecovery) && ui.button("Recover an earlier version…").clicked() {
+                                        self.open_recovery();
+                                        ui.close_menu();
+                                    }
+                                    if ui.button(if self.view == View::Preview { "Edit" } else { "Reading view" }).on_hover_text("Rendered, read-only view of the note").clicked() {
+                                        self.view = if self.view == View::Preview { View::Edit } else { View::Preview };
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Save now").on_hover_text("Save and sync now. Notes also save and sync when you pause for a few seconds").clicked() {
+                                        result = self.save_and_sync(ctx);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Reload from disk").on_hover_text("Discard this editor buffer and read the file again").clicked() {
+                                        result = self.load(self.doc.name.clone());
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("Reveal in file manager").clicked() {
+                                        act = Some(Act::Reveal(self.doc.name.clone()));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button(egui::RichText::new("Move to Trash").color(p.red)).clicked() {
+                                        self.confirm_delete = Some(self.doc.name.clone());
+                                        ui.close_menu();
+                                    }
+                                });
+                                let reading = self.view == View::Preview;
+                                if ib(ui, "read", if reading { "Back to editing (Ctrl+Shift+E)" } else { "Reading view: only the rendered note (Ctrl+Shift+E)" }, reading).clicked() {
+                                    self.toggle_reading();
+                                }
+                                if !reading && ib(ui, "split", "Preview beside the editor (Ctrl+E)", self.prefs.side_preview).clicked() {
+                                    self.toggle_side_preview();
+                                }
+                                if self.on(Plugin::Bookmarks) {
+                                    let marked = self.bookmarks.contains(&self.doc.name);
+                                    if ib(ui, if marked { "starred" } else { "star" }, if marked { "Remove bookmark" } else { "Bookmark this note" }, marked).clicked() {
+                                        let n = self.doc.name.clone();
+                                        self.toggle_bookmark(&n);
+                                    }
+                                }
+                                if self.hide_links && !self.context_tabs(backlinks.len()).is_empty() && ui.button(if self.on(Plugin::Backlinks) { format!("Links {} · Outline", backlinks.len()) } else { "Side panel".to_owned() }).on_hover_text("Show the side panel with links, outline and a local graph").clicked() {
+                                    self.hide_links = false;
+                                }
+                                if self.view == View::Preview && ui.button("✎ Back to editing").on_hover_text("You're in reading view").clicked() {
+                                    self.view = View::Edit;
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| frame
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5000,6 +5109,7 @@ impl Notebook {
                                     egui::TextEdit::singleline(&mut self.title)
                                         .id(egui::Id::new("title"))
                                         .font(egui::FontId::new(22., egui::FontFamily::Name("bold".into())))
+                                        .margin(egui::Margin::ZERO)
                                         .frame(false)
                                         .desired_width(ui.available_width())
                                         .show(ui)
@@ -5008,7 +5118,12 @@ impl Notebook {
                             })
                             .inner
                         })
+                        .inner).inner
+                            })
+                            .inner
+                        })
                         .inner;
+                    ui.add_space(6.);
                     self.tour_rects[2] = Some(t.response.rect.expand(4.));
                     let t_resp = t.response.clone().on_hover_text("Click to rename this note");
                     if std::mem::take(&mut self.focus_title) {
@@ -5038,90 +5153,6 @@ impl Notebook {
                             self.focus_editor = true;
                         }
                     }
-                    // Toolbar.
-                    ui.horizontal(|ui| {
-                        if self.view == View::Preview && ui.button("✎ Back to editing").on_hover_text("You're in reading view").clicked() {
-                            self.view = View::Edit;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.menu_button("•••", |ui| {
-                                if ui.button("Rename").clicked() {
-                                    self.focus_title = true;
-                                    self.select_title = true;
-                                    ui.close_menu();
-                                }
-                                if ui.button("Move to folder…").clicked() {
-                                    self.move_win = Some((self.doc.name.clone(), folder.trim_end_matches('/').to_owned()));
-                                    ui.close_menu();
-                                }
-                                if ui.button("Duplicate").clicked() {
-                                    act = Some(Act::Duplicate(self.doc.name.clone()));
-                                    ui.close_menu();
-                                }
-                                if self.on(Plugin::Templates) && ui.button("Insert template…").clicked() {
-                                    self.open_palette(PalMode::Template);
-                                    ui.close_menu();
-                                }
-                                if self.on(Plugin::NoteComposer) {
-                                    let sel = self.last_sel.filter(|(a, b)| a != b);
-                                    if ui.add_enabled(sel.is_some(), egui::Button::new("Extract selection to new note…")).on_disabled_hover_text("Select some text in the note first").clicked() {
-                                        self.extract = sel.map(|s| (String::new(), s));
-                                        ui.close_menu();
-                                    }
-                                    if ui.button("Merge into another note…").clicked() {
-                                        self.open_palette(PalMode::Merge);
-                                        ui.close_menu();
-                                    }
-                                }
-                                if self.on(Plugin::Slides) && ui.button("Present as slides").on_hover_text("Separate slides with a line holding only ---").clicked() {
-                                    self.slide = Some(0);
-                                    ui.close_menu();
-                                }
-                                if self.on(Plugin::FileRecovery) && ui.button("Recover an earlier version…").clicked() {
-                                    self.open_recovery();
-                                    ui.close_menu();
-                                }
-                                if ui.button(if self.view == View::Preview { "Edit" } else { "Reading view" }).on_hover_text("Rendered, read-only view of the note").clicked() {
-                                    self.view = if self.view == View::Preview { View::Edit } else { View::Preview };
-                                    ui.close_menu();
-                                }
-                                if ui.button("Save now").on_hover_text("Save and sync now. Notes also save and sync when you pause for a few seconds").clicked() {
-                                    result = self.save_and_sync(ctx);
-                                    ui.close_menu();
-                                }
-                                if ui.button("Reload from disk").on_hover_text("Discard this editor buffer and read the file again").clicked() {
-                                    result = self.load(self.doc.name.clone());
-                                    ui.close_menu();
-                                }
-                                if ui.button("Reveal in file manager").clicked() {
-                                    act = Some(Act::Reveal(self.doc.name.clone()));
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui.button(egui::RichText::new("Move to Trash").color(p.red)).clicked() {
-                                    self.confirm_delete = Some(self.doc.name.clone());
-                                    ui.close_menu();
-                                }
-                            });
-                            let reading = self.view == View::Preview;
-                            if ib(ui, "read", if reading { "Back to editing (Ctrl+Shift+E)" } else { "Reading view: only the rendered note (Ctrl+Shift+E)" }, reading).clicked() {
-                                self.toggle_reading();
-                            }
-                            if !reading && ib(ui, "split", "Preview beside the editor (Ctrl+E)", self.prefs.side_preview).clicked() {
-                                self.toggle_side_preview();
-                            }
-                            if self.on(Plugin::Bookmarks) {
-                                let marked = self.bookmarks.contains(&self.doc.name);
-                                if ib(ui, if marked { "starred" } else { "star" }, if marked { "Remove bookmark" } else { "Bookmark this note" }, marked).clicked() {
-                                    let n = self.doc.name.clone();
-                                    self.toggle_bookmark(&n);
-                                }
-                            }
-                            if self.hide_links && !self.context_tabs(backlinks.len()).is_empty() && ui.button(if self.on(Plugin::Backlinks) { format!("Links {} · Outline", backlinks.len()) } else { "Side panel".to_owned() }).on_hover_text("Show the side panel with links, outline and a local graph").clicked() {
-                                self.hide_links = false;
-                            }
-                        });
-                    });
                     // Outgoing links, by note name, once each, unless the side panel lists them.
                     let outgoing = if !self.on(Plugin::OutgoingLinks) || self.context_visible(&backlinks) || self.peek.is_some() { Vec::new() } else { unique_raw_links(&self.doc.text) };
                     if !outgoing.is_empty() {
@@ -6494,7 +6525,8 @@ impl Notebook {
         let frame = egui::Frame::window(&ctx.style()).inner_margin(0).fill(p.bg).corner_radius(16);
         const NAV: f32 = 176.;
         let screen = ctx.screen_rect();
-        let (w, h) = (780_f32.min(screen.width() - 32.), 540_f32.min(screen.height() - 72.));
+        // Taller windows get a taller Settings, so the page list (plugins included) fits.
+        let (w, h) = (780_f32.min(screen.width() - 32.), 720_f32.min(screen.height() - 72.).max(540_f32.min(screen.height() - 32.)));
         let area = egui::Modal::default_area(egui::Id::new("settings")).anchor(egui::Align2::CENTER_TOP, [0., (screen.height() - h - 30.).clamp(16., 48.)]);
         let modal = egui::Modal::new(egui::Id::new("settings"))
             .area(area)

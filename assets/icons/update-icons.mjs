@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const icons = {
   side: "panel-left",
+  more: "ellipsis",
   split: "columns-2",
   panel: "panel-right",
   files: "files",
