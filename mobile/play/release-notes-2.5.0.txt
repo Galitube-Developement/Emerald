@@ -1,0 +1,12 @@
+<de-DE>
+Neu:
+• Markdown-Dateien aus anderen Apps öffnen: In der Dateien-App „Öffnen mit › Emerald“ wählen. Die Datei lässt sich lesen, abhaken und bearbeiten und wird direkt dort gespeichert, ohne in einen Vault kopiert zu werden.
+• Die Zurück-Taste führt erst zum Startbildschirm; dort schließt ein zweiter Druck innerhalb von zwei Sekunden die App.
+Fehler und Wünsche bitte über den Feedback-Link melden.
+</de-DE>
+<en-US>
+New:
+• Open Markdown files from other apps: in your Files app, choose Open with › Emerald. Read it, tick tasks and edit it; changes are saved to that file, nothing is copied into a vault.
+• The back button first steps back to the home screen; there, a second press within two seconds closes the app.
+Please report bugs and ideas through the feedback link.
+</en-US>

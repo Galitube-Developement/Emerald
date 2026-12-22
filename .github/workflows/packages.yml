@@ -126,7 +126,9 @@ jobs:
           '
 
       - if: runner.os == 'Windows'
-        run: dotnet tool install --global wix --version 5.0.2
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
       - name: Prepare optional Windows signing certificate
         if: runner.os == 'Windows' && vars.EMERALD_WINDOWS_SIGNING == 'true'
         shell: pwsh
@@ -204,6 +206,61 @@ jobs:
         with:
           name: emerald-android
           path: dist/Emerald-Client_Android_arm64.apk
+
+  # The Google Play version for Beta and Stable releases: built next to the other packages,
+  # uploaded to the closed test by play-upload once the GitHub release exists. Not attached
+  # to the GitHub release: an app bundle can't be installed, only Play turns it into APKs.
+  play:
+    needs: version
+    if: needs.version.outputs.release == 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/BetaAlpha')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      # Play refuses a version code it has seen and wants each one higher than the last.
+      # Minutes since 1970 grow with every build, here and in play.yml alike.
+      - run: VERSION_CODE=$(( $(date +%s) / 60 )) bash mobile/build-apk.sh
+        env:
+          STORE: play
+          VERSION: ${{ needs.version.outputs.version }}
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Emerald-Android-Play-aab
+          path: dist/Emerald-Client_Android.aab
+          if-no-files-found: error
+
+  # Upload the bundle to the closed test (the "alpha" track, or the repository variable
+  # PLAY_TRACK) with the notes in mobile/play/release-notes-<x.y.z>.txt, and send it to
+  # review. Skipped with a notice while the PLAY_SERVICE_ACCOUNT_JSON secret is missing.
+  play-upload:
+    needs: [version, play, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: Emerald-Android-Play-aab
+      - run: node mobile/play/upload.mjs Emerald-Client_Android.aab "${{ needs.version.outputs.version }}"
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_TRACK: ${{ vars.PLAY_TRACK }}
 
   release:
     if: needs.version.outputs.release == 'true'

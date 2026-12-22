@@ -157,6 +157,40 @@ pub fn create_vault(server: &str, token: &str, name: &str) -> Result<()> {
     r.error_for_status()?;
     Ok(())
 }
+/// A read-only web link to one file of this vault on the server, for anyone who has it.
+/// The server must already have the file (sync first). Asking twice gives the same link.
+pub fn share(c: &Connection, name: &str) -> Result<String> {
+    let r = client(true)?.post(vault_url(&c.server, c.vault.as_deref())?.join("share")?).query(&[("name", name)]).bearer_auth(&c.token).send()?;
+    // An older server answers 404 with an empty body for a route it doesn't know.
+    if matches!(r.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED) {
+        let why = r.text().unwrap_or_default();
+        ensure!(!why.trim().is_empty(), "This server can't share notes yet. Update emerald-server to version 2.5 or later");
+        anyhow::bail!("{why}");
+    }
+    let link: crate::share::Link = r.error_for_status()?.json()?;
+    share_url(&c.server, &link.id)
+}
+/// The web address of a share link.
+pub fn share_url(server: &str, id: &str) -> Result<String> {
+    Ok(server_url(server)?.join(&format!("s/{id}"))?.to_string())
+}
+/// This vault's share links on the server, as `(id, path in the vault)`.
+pub fn shares(c: &Connection) -> Result<Vec<(String, String)>> {
+    let r = client(true)?.get(server_url(&c.server)?.join("shares")?).bearer_auth(&c.token).send()?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    let all: Vec<crate::share::Link> = r.error_for_status()?.json()?;
+    let mine = c.vault.as_deref().map(str::trim);
+    Ok(all.into_iter().filter(|l| l.vault.as_deref() == mine).map(|l| (l.id, l.name)).collect())
+}
+/// Turn a share link off; its address stops working at once.
+pub fn unshare(c: &Connection, id: &str) -> Result<()> {
+    let mut url = server_url(&c.server)?;
+    url.path_segments_mut().map_err(|_| anyhow!("Invalid server URL"))?.pop_if_empty().extend(["shares", id]);
+    client(true)?.delete(url).bearer_auth(&c.token).send()?.error_for_status()?;
+    Ok(())
+}
 /// What one sync pass did.
 #[derive(Default, Clone, Debug)]
 pub struct Summary {
@@ -491,6 +525,38 @@ mod tests {
         let v = Vault::new(local.to_owned(), String::new()).unwrap();
         // Skip the per-user config file so tests never touch real settings.
         run_with(v, Connection { server: url.into(), token: token.into(), vault: vault.map(Into::into) }).unwrap()
+    }
+    #[test]
+    fn share_links_show_a_note_until_removed() {
+        let token = "t".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        let local = tempfile::tempdir().unwrap();
+        fs::create_dir_all(local.path().join("Projects")).unwrap();
+        fs::write(local.path().join("Projects/Plan.md"), "# Plan\n\n<script>x</script> [[Other]]").unwrap();
+        let c = Connection { server: url.clone(), token: token.clone(), vault: Some("Work".into()) };
+        // Not on the server yet.
+        assert!(share(&c, "Projects/Plan.md").unwrap_err().to_string().contains("Sync"));
+        sync_with(local.path(), &url, &token, Some("Work"));
+        let link = share(&c, "Projects/Plan.md").unwrap();
+        assert_eq!(share(&c, "Projects/Plan.md").unwrap(), link, "same link twice");
+        assert!(link.starts_with(&format!("{url}/s/")));
+        let page = Client::new().get(&link).send().unwrap();
+        assert_eq!(page.status(), reqwest::StatusCode::OK);
+        assert!(page.headers()["content-security-policy"].to_str().unwrap().contains("default-src 'none'"));
+        let html = page.text().unwrap();
+        assert!(html.matches("Plan</h1>").count() == 1 && html.contains("Other") && !html.contains("<script>"), "{html}");
+        // Listing needs the token and only shows this vault's links.
+        let id = link.rsplit('/').next().unwrap().to_owned();
+        assert_eq!(shares(&c).unwrap(), vec![(id.clone(), "Projects/Plan.md".to_owned())]);
+        assert!(shares(&Connection { vault: None, ..c.clone() }).unwrap().is_empty());
+        assert!(shares(&Connection { token: "x".repeat(40), ..c.clone() }).is_err());
+        // A guessed id shows nothing, and the shares file can't be read through the file API.
+        assert_eq!(Client::new().get(format!("{url}/s/nope")).send().unwrap().status(), reqwest::StatusCode::NOT_FOUND);
+        let hidden = Client::new().get(format!("{url}/file")).query(&[("name", ".emerald/shares.json")]).bearer_auth(&token).send().unwrap();
+        assert_eq!(hidden.status(), reqwest::StatusCode::BAD_REQUEST);
+        unshare(&c, &id).unwrap();
+        assert_eq!(Client::new().get(&link).send().unwrap().status(), reqwest::StatusCode::NOT_FOUND);
     }
     #[test]
     fn named_vaults_are_separate_from_the_main_vault() {

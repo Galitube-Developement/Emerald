@@ -70,9 +70,15 @@ def package(binary, stage, signing):
             run("iconutil", "-c", "icns", iconset, "-o", app / "Resources/AppIcon.icns")
             shutil.rmtree(iconset)
             (app / "Info.plist").write_bytes(plistlib.dumps(dict(CFBundleExecutable=binary, CFBundleIdentifier="dev.emerald.vault", CFBundlePackageType="APPL", CFBundleName=title, CFBundleVersion=msi_version, CFBundleIconFile="AppIcon.icns")))
-            signing.mac_code(dest / binary)
-            signing.mac_code(app.parent)
-            signing.notarize(app.parent, app=True)
+            if signing.signed:
+                signing.mac_code(dest / binary)
+                signing.mac_code(app.parent)
+                signing.notarize(app.parent, app=True)
+            else:
+                # Seal the finished bundle. The linker signs only the bare binary, so on Apple Silicon a
+                # downloaded bundle with that signature is reported as "damaged". Ad-hoc is not notarized.
+                run("codesign", "--force", "--deep", "--sign", "-", app.parent)
+                run("codesign", "--verify", "--deep", "--strict", app.parent)
             os.symlink("/Applications", stage / "Applications")
         else:
             dest = stage / "payload/usr/local/bin"
@@ -93,14 +99,76 @@ def package(binary, stage, signing):
         signing.windows(source)
         upgrade = uuid.uuid5(uuid.NAMESPACE_DNS, binary+".dev.emerald")
         shortcut = ('<Shortcut Id="Launch" Directory="ProgramMenuFolder" Name="Emerald" Advertise="yes" Icon="EmeraldIcon.ico" IconIndex="0"/>' if client else '')
+        # Markdown files list Emerald under "Open with" (it doesn't take over as the default app);
+        # one opens on its own in a small window, outside any vault.
+        markdown = ('<RegistryKey Root="HKCR" Key="Emerald.Markdown"><RegistryValue Type="string" Value="Markdown file"/><RegistryKey Key="DefaultIcon"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot;,0"/></RegistryKey><RegistryKey Key="shell\\open\\command"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/></RegistryKey></RegistryKey>'
+                    + ''.join(f'<RegistryKey Root="HKCR" Key="{ext}\\OpenWithProgids"><RegistryValue Name="Emerald.Markdown" Type="string" Value=""/></RegistryKey>' for ext in ('.md', '.markdown')))
         # The client opens emerald://pair and emerald://connect links from shops and other devices.
-        scheme = ('<Component Id="UrlScheme" Guid="*"><RegistryKey Root="HKCR" Key="emerald"><RegistryValue Type="string" Value="URL:Emerald" KeyPath="yes"/><RegistryValue Name="URL Protocol" Type="string" Value=""/><RegistryKey Key="DefaultIcon"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot;,0"/></RegistryKey><RegistryKey Key="shell\\open\\command"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/></RegistryKey></RegistryKey></Component>' if client else '')
+        scheme = ('<Component Id="UrlScheme" Guid="*"><RegistryKey Root="HKCR" Key="emerald"><RegistryValue Type="string" Value="URL:Emerald" KeyPath="yes"/><RegistryValue Name="URL Protocol" Type="string" Value=""/><RegistryKey Key="DefaultIcon"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot;,0"/></RegistryKey><RegistryKey Key="shell\\open\\command"><RegistryValue Type="string" Value="&quot;[#AppExe]&quot; &quot;%1&quot;"/></RegistryKey></RegistryKey>' + markdown + '</Component>' if client else '')
         scheme_ref = '<ComponentRef Id="UrlScheme"/>' if client else ''
-        xml = f'''<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"><Package Name="{title}" Manufacturer="Galitube Productions" Version="{msi_version}" UpgradeCode="{upgrade}" Scope="perMachine"><MajorUpgrade AllowDowngrades="yes"/><MediaTemplate EmbedCab="yes"/><StandardDirectory Id="ProgramMenuFolder"/><Icon Id="EmeraldIcon.ico" SourceFile="{root / "assets/emerald.ico"}"/><Property Id="ARPPRODUCTICON" Value="EmeraldIcon.ico"/><StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALL" Name="{title}"><Component Id="App" Guid="*"><File Id="AppExe" Source="{source}" KeyPath="yes">{shortcut}</File></Component>{scheme}</Directory></StandardDirectory><Feature Id="Main"><ComponentRef Id="App"/>{scheme_ref}</Feature></Package></Wix>'''
+        # Where Emerald is installed and (client) where vaults go: asked in the setup wizard and
+        # saved in the registry. The next installer, a silent update too, reads them back
+        # (AppSearch), so updates keep the folders the user picked.
+        key = f"SOFTWARE\\Galitube Productions\\{title}"
+        def remember(prop, name):
+            return f'<Property Id="{prop}"><RegistrySearch Id="Find{prop}" Root="HKLM" Key="{key}" Name="{name}" Type="raw" Bitness="always64"/></Property>'
+        vaults = vaults_value = vault_dialog = ""
+        if client:
+            vaults = remember("VAULTSDIR", "VaultsDir") + '<StandardDirectory Id="PersonalFolder"><Directory Id="VAULTSDIR" Name="Emerald Vaults"/></StandardDirectory>'
+            vaults_value = '<RegistryValue Name="VaultsDir" Type="string" Value="[VAULTSDIR]"/>'
+            # The vault folder page, laid out like the standard "Destination Folder" page.
+            vault_dialog = """<Dialog Id="VaultDirDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+  <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+    <Publish Event="SetTargetPath" Value="VAULTSDIR" Order="1"/>
+    <Publish Event="NewDialog" Value="VerifyReadyDlg" Order="2"/>
+  </Control>
+  <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+    <Publish Event="NewDialog" Value="InstallDirDlg"/>
+  </Control>
+  <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+    <Publish Event="SpawnDialog" Value="CancelDlg"/>
+  </Control>
+  <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose where Emerald saves your vaults."/>
+  <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\\WixUI_Font_Title}Vault folder"/>
+  <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)"/>
+  <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0"/>
+  <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0"/>
+  <Control Id="FolderLabel" Type="Text" X="20" Y="60" Width="320" Height="40" NoPrefix="yes" Text="New vaults, and vaults you download from a sync server, are saved in this folder. Your notes are plain Markdown files, so pick a place that is backed up. You can change it later in Settings, Vaults."/>
+  <Control Id="Folder" Type="PathEdit" X="20" Y="104" Width="320" Height="18" Property="VAULTSDIR"/>
+  <Control Id="ChangeFolder" Type="PushButton" X="20" Y="126" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)">
+    <Publish Property="_BrowseProperty" Value="VAULTSDIR" Order="1"/>
+    <Publish Event="SpawnDialog" Value="BrowseDlg" Order="2"/>
+  </Control>
+</Dialog>"""
+        # The standard "choose a folder" wizard without its license page (MIT, nothing to
+        # accept); the client shows the vault folder page after it.
+        vault_steps = """
+  <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VaultDirDlg" Order="5" Condition="WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID=&quot;1&quot;"/>
+  <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="VaultDirDlg" Order="5" Condition="NOT Installed"/>""" if client else ""
+        ui = f"""<ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALL"/>
+<UI>
+  {vault_dialog}
+  <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="5" Condition="NOT Installed"/>
+  <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="5"/>{vault_steps}
+</UI>"""
+        xml = f"""<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+<Package Name="{title}" Manufacturer="Galitube Productions" Version="{msi_version}" UpgradeCode="{upgrade}" Scope="perMachine">
+<MajorUpgrade AllowDowngrades="yes"/><MediaTemplate EmbedCab="yes"/>
+<StandardDirectory Id="ProgramMenuFolder"/>
+<Icon Id="EmeraldIcon.ico" SourceFile="{root / "assets/emerald.ico"}"/><Property Id="ARPPRODUCTICON" Value="EmeraldIcon.ico"/>
+{remember("INSTALL", "InstallDir")}
+{vaults}
+<StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALL" Name="{title}">
+<Component Id="App" Guid="*"><File Id="AppExe" Source="{source}" KeyPath="yes">{shortcut}</File></Component>
+<Component Id="Folders" Guid="*"><RegistryKey Root="HKLM" Key="{key}"><RegistryValue Name="InstallDir" Type="string" Value="[INSTALL]" KeyPath="yes"/>{vaults_value}</RegistryKey></Component>
+{scheme}</Directory></StandardDirectory>
+<Feature Id="Main"><ComponentRef Id="App"/><ComponentRef Id="Folders"/>{scheme_ref}</Feature>
+{ui}
+</Package></Wix>"""
         manifest = stage / "installer.wxs"
-        manifest.write_text(xml)
+        manifest.write_text(xml, encoding="utf-8")
         installer = dist / f"{binary}.msi"
-        run("wix", "build", "-arch", "x64", manifest, "-o", installer)
+        run("wix", "build", "-arch", "x64", "-ext", "WixToolset.UI.wixext", manifest, "-o", installer)
         signing.windows(installer)
     else:
         raise RuntimeError(system)

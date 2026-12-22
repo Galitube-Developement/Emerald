@@ -69,7 +69,11 @@ class SigningTests(unittest.TestCase):
                 with self.subTest(system=system, binary=binary):
                     calls, root, error = self.exercise_package(system, {}, binary)
                     self.assertIsNone(error)
-                    self.assertFalse(any(c[0] in ("pwsh", "codesign", "xcrun", "spctl") for c in calls))
+                    self.assertFalse(any(c[0] in ("pwsh", "xcrun", "spctl") for c in calls))
+                    # Without a certificate the app bundle is only sealed ad hoc ("--sign -"), so Apple Silicon opens it.
+                    sealed = [c for c in calls if c[0] == "codesign" and "--sign" in c]
+                    self.assertEqual(len(sealed), 1 if (system, binary) == ("Darwin", "emerald") else 0)
+                    self.assertTrue(all(c[c.index("--sign") + 1] == "-" for c in sealed))
                     report = json.loads(next((root / "dist").glob("signing-*.json")).read_text())
                     self.assertFalse(report["code_signed"]); self.assertFalse(report["notarized"])
 

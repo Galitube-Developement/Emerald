@@ -16,6 +16,26 @@ with notes from `## Unreleased`.
 
 ## Unreleased
 
+- Share a note as a web link: right-click a note › **Share link…**. Anyone with the link can read the note in a browser, without an account; they can't change it. The link always shows the version on your sync server, and **Stop sharing** turns it off. Needs a vault that syncs with Emerald Server 2.5 or later.
+- Move notes and folders by dragging them onto a folder in the file list, or under the list for the top level. Folders have **Move folder…** in their menu, and the move window lists every folder, empty ones too. Moves happen on disk and, when the vault syncs, on the server.
+- New **Settings › Experimental** page with **AI connection (MCP)**: AI assistants on this computer (Claude, Codex, Cursor and others) can read, search, write, move and delete the notes of the open vault, see which note you have open, and open notes for you. **Copy prompt for your AI** gives you the text to paste into the assistant. Only programs on this computer can connect, with a token. Desktop only.
+- Easier sync setup: **Connect to a server…** (Settings › Vaults, the welcome window and the command palette) asks for the server once, lists its vaults, and lets you download one or make a **New vault on the server** in the same window.
+- After you connect a vault to a server, Emerald asks **Use this vault with AI?**: **Use with AI**, **Not now**, or **Not now and stop reminding**. The AI connection now works per vault: in Settings › Experimental choose **Only the vaults I choose** (tick each one) or **Every vault**. Connections set up before keep using every vault.
+- New Windows installer: choose where Emerald is installed and where your vaults are saved. Updates keep both folders and still install in the background.
+- Choose the folder for new and downloaded vaults in **Settings › Vaults › Folder for new vaults**, or from the welcome window on first start (all desktop systems).
+- The sidebar's bottom bar holds everything as icons: Files, Search, Tags and Bookmarks on the left, Today, Graph and Commands on the right. Hover one to see its name. Its top line now continues the status bar's.
+- macOS: the Dock keeps the Emerald icon while Emerald is open, instead of switching to a plain "e".
+- Open a Markdown file straight from your file manager: right-click a `.md` file › **Open with › Emerald** (Windows, Linux). It opens on its own in a small window to read, edit or view side by side (Ctrl+E), and saves back to that file. Your vaults, sync and the AI connection don't see it. Not yet on macOS.
+- Right-click a note or folder › **Copy path** copies its full path on disk.
+- The editor keeps the line you're writing in view, with some room below it, also when Enter continues a list or Tab indents. If you scrolled away, typing brings you back.
+- New look for the note tabs: they sit right on the line under them, and the open note's tab is marked with an accent line.
+- Windows: Emerald has its own title bar instead of the system's, with the open note and vault in the middle, **Sync now** and the command palette next to minimize, maximize and close. Drag it to move the window, double-click it to maximize; the edges resize the window. On Windows 11 the corners stay rounded (square when maximized). Linux and macOS keep the system title bar.
+- Tidier layout: the note's buttons (bookmark, side by side, reading view and the ••• menu) sit on the title's line instead of a row of their own, and the title starts exactly where the text does. The sidebar, the tabs and the side panels share one header height, with no lines under them, and the status bar's line continues under the side panel. Settings uses more of a tall window, so the whole page list fits.
+- macOS: closing the last window keeps Emerald running and hides it, like other Mac apps; click the Dock icon to bring it back. Cmd+Q quits. (Not yet tried on a Mac.)
+- Android: open Markdown files from other apps. In your file manager choose **Open with › Emerald**: the file shows over the app, where you can read it, tick its tasks and edit it. Changes are saved back to that file; nothing is copied into a vault or synced.
+- Android: the back button no longer closes the app by surprise. It steps back to the home screen first; there, it asks you to press back again, and a second press within two seconds closes Emerald.
+- Server: new share-link endpoints (`POST …/share`, `GET /shares`, `DELETE /shares/<id>`) and the public, read-only page `/s/<id>`.
+
 ## 2.4.6
 
 - New icons everywhere, from the Lucide icon set: Settings shows a gear instead of a sun, the sidebar button shows a sidebar, Vaults a vault, Hosted Sync a cloud and Templates a template. The Android app uses the same icons.

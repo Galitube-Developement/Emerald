@@ -1,34 +1,66 @@
 // Shared building blocks: bottom sheets, action sheets, dialogs, toasts and the Android
 // back button.
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { homeBack } from "./backpress";
 import { useDragDown } from "./gestures";
 import { Icon, type IconName } from "./icons";
 
 // ------------------------------------------------------------------- back button
 
 /**
- * Android's back button (and back gesture) goes through the WebView's history. One extra
- * history entry is kept on top; each press runs the topmost registered handler, such as
- * "close this sheet". When no handler wants it, the press goes through and leaves the app.
+ * Android's back button (and back gesture). Each press runs the topmost registered handler,
+ * such as "close this sheet", "close this note" or "back to Home". When none wants it, the
+ * home screen is showing: the first press says how to leave, a second one soon after closes
+ * the app (`homeBack`).
+ *
+ * In the app the press comes from Tauri (`onBackButtonPress`, registered in `UIProvider`).
+ * In a browser (the dev build) it goes through the page's history instead: one extra
+ * history entry is kept on top, and once nothing wants a press the next one leaves.
  */
 const backStack: Array<() => boolean> = [];
+let native = false;
 let guarded = false;
 function guard() {
-  if (!guarded) {
+  if (!guarded && !native) {
     history.pushState({ emerald: true }, "");
     guarded = true;
   }
 }
-window.addEventListener("popstate", () => {
-  guarded = false;
+/** Run the topmost handler that wants the press; false when none does. */
+function runBack(): boolean {
   for (let i = backStack.length - 1; i >= 0; i--) {
-    if (backStack[i]()) {
-      guard();
-      return;
-    }
+    if (backStack[i]()) return true;
   }
+  return false;
+}
+window.addEventListener("popstate", () => {
+  if (native) return;
+  guarded = false;
+  if (runBack()) guard();
   // Nothing wanted it: the next press leaves the app.
 });
+
+/** Take over the back button in the app. Resolves to a function that gives it back. */
+async function nativeBack(hint: () => void): Promise<() => void> {
+  if (!("__TAURI_INTERNALS__" in window)) return () => {};
+  const { onBackButtonPress, exit } = await import("@tauri-apps/api/app");
+  let lastHint = 0;
+  const listener = await onBackButtonPress(() => {
+    if (runBack()) {
+      lastHint = 0;
+      return;
+    }
+    const r = homeBack(Date.now(), lastHint);
+    lastHint = r.lastHint;
+    if (r.exit) void exit(0);
+    else hint();
+  });
+  native = true;
+  return () => {
+    native = false;
+    void listener.unregister();
+  };
+}
 
 /** While `active`, the back button calls `handler` (return false to pass it on). */
 export function useBack(active: boolean, handler: () => boolean | void) {
@@ -152,6 +184,20 @@ export function UIProvider({ children }: { children: ReactNode }) {
       ui.toast(text, undefined, "error");
     },
   };
+  const latest = useRef(ui);
+  latest.current = ui;
+  useEffect(() => {
+    let release: (() => void) | undefined;
+    let gone = false;
+    nativeBack(() => latest.current.toast("Press back again to close Emerald", undefined, "info"))
+      .then((r) => (gone ? r() : (release = r)))
+      // Without it, the page's history still handles the button.
+      .catch(() => {});
+    return () => {
+      gone = true;
+      release?.();
+    };
+  }, []);
   const shown = toasts[0];
   const dismiss = (id: number) => setToasts((x) => x.filter((y) => y.id !== id));
   useEffect(() => {

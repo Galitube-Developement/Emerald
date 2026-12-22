@@ -38,6 +38,8 @@ jobs:
             if ($errors.Count) { throw ($errors | Out-String) }
           }
       - if: runner.os == 'Windows'
-        run: dotnet tool install --global wix --version 5.0.2
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
       - name: Build native client/server installers without certificates
         run: python packaging/tests/smoke_unsigned.py

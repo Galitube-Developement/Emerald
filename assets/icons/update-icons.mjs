@@ -13,6 +13,9 @@ import { fileURLToPath } from "node:url";
 
 const icons = {
   side: "panel-left",
+  more: "ellipsis",
+  min: "minus",
+  max: "square",
   split: "columns-2",
   panel: "panel-right",
   files: "files",
@@ -53,6 +56,8 @@ const icons = {
   history: "history",
   devices: "monitor-smartphone",
   template: "layout-template",
+  lab: "flask-conical",
+  tag: "tag",
 };
 // Drawn filled instead of as an outline.
 const filled = new Set(["starred"]);
@@ -69,6 +74,7 @@ for (const [name, lucide] of Object.entries(icons)) {
     .replace(/<svg[^>]*>/, "")
     .replace(/<\/svg>\s*$/, "")
     .replace(/\s*\n\s*/g, "")
+    .replaceAll("currentColor", "white")
     .trim();
   if (!body.startsWith("<")) throw new Error(`${lucide}: unexpected content`);
   // egui tints the icon, so it is drawn in white; currentColor would come out black.

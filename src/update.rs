@@ -272,17 +272,42 @@ pub fn download(r: &Release, dir: &Path) -> Result<PathBuf> {
 pub fn download_dir() -> PathBuf {
     dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Emerald").join("update")
 }
+/// A folder the Windows installer saved for Emerald (`InstallDir` or `VaultsDir`), without
+/// its trailing backslash.
+#[cfg(windows)]
+pub fn installer_folder(name: &str) -> Option<PathBuf> {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\Galitube Productions\\Emerald").ok()?;
+    let dir: String = key.get_value(name).ok()?;
+    let dir = dir.trim().trim_end_matches(['\\', '/']);
+    // A drive root like "D:" needs its backslash back, or it means "D:'s current folder".
+    (!dir.is_empty()).then(|| PathBuf::from(if dir.ends_with(':') { format!("{dir}\\") } else { dir.to_owned() }))
+}
+#[cfg(not(windows))]
+pub fn installer_folder(_name: &str) -> Option<PathBuf> {
+    None
+}
+/// The msiexec properties that install an update into the folders picked at the first install.
+/// The installer finds them in the registry by itself; passing them also covers a downgrade,
+/// which uninstalls first. No trailing backslash: msiexec would read `\"` as a quote.
+fn msi_folders(install: Option<PathBuf>, vaults: Option<PathBuf>) -> String {
+    let prop = |k: &str, v: Option<PathBuf>| {
+        v.map(|v| v.display().to_string().trim_end_matches('\\').to_owned()).filter(|v| !v.is_empty() && !v.ends_with(':') && !v.contains('"')).map(|v| format!(" {k}=\"{v}\"")).unwrap_or_default()
+    };
+    (prop("INSTALL", install) + &prop("VAULTSDIR", vaults)).replace('\'', "''")
+}
 /// The Windows downgrade: an elevated script that removes the installed Emerald and installs
 /// the older MSI, and the command that waits for this process to end, runs it and restarts.
-fn downgrade_scripts(path: &Path, script: &Path, exe: &Path, pid: &str) -> (String, String) {
+fn downgrade_scripts(path: &Path, script: &Path, exe: &Path, pid: &str, folders: &str) -> (String, String) {
     let q = |p: &Path| p.display().to_string().replace('\'', "''");
     let body = format!(
         "$ErrorActionPreference = 'Continue'\r\n\
          Get-ChildItem 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall' | Get-ItemProperty |\r\n\
          Where-Object {{ $_.DisplayName -eq 'Emerald' -and $_.PSChildName -like '{{*' }} |\r\n\
          ForEach-Object {{ Start-Process msiexec -ArgumentList ('/x ' + $_.PSChildName + ' /passive') -Wait }}\r\n\
-         Start-Process msiexec -ArgumentList ('/i \"' + '{}' + '\" /passive') -Wait\r\n",
-        q(path)
+         Start-Process msiexec -ArgumentList ('/i \"' + '{}' + '\" /passive{}') -Wait\r\n",
+        q(path),
+        folders
     );
     let outer = format!(
         "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
@@ -305,7 +330,8 @@ pub fn install(path: &Path, older: bool) -> Result<bool> {
         // Emerald first (settings and vaults stay), then install. One elevated script, so
         // Windows asks for permission once.
         let script = path.with_extension("ps1");
-        let (body, outer) = downgrade_scripts(path, &script, &exe, &pid);
+        let folders = msi_folders(installer_folder("InstallDir"), installer_folder("VaultsDir"));
+        let (body, outer) = downgrade_scripts(path, &script, &exe, &pid, &folders);
         atomic(&script, body.as_bytes())?;
         spawn(std::process::Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &outer]))?;
         return Ok(true);
@@ -313,9 +339,10 @@ pub fn install(path: &Path, older: bool) -> Result<bool> {
     if cfg!(windows) {
         // The MSI replaces the installed version (MajorUpgrade); /passive shows only progress.
         let q = |p: &Path| p.display().to_string().replace('\'', "''");
+        let folders = msi_folders(installer_folder("InstallDir"), installer_folder("VaultsDir"));
         let script = format!(
             "$m='{}'; $e='{}'; Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
-             Start-Process msiexec -ArgumentList ('/i \"' + $m + '\" /passive') -Wait; Start-Process $e",
+             Start-Process msiexec -ArgumentList ('/i \"' + $m + '\" /passive{folders}') -Wait; Start-Process $e",
             q(path),
             q(&exe)
         );
@@ -404,13 +431,20 @@ mod tests {
     }
     #[test]
     fn downgrade_script_removes_then_installs() {
-        let (body, outer) = downgrade_scripts(Path::new(r"C:\Users\O'Neil\AppData\Local\Emerald\update\Emerald.msi"), Path::new(r"C:\u\Emerald.ps1"), Path::new(r"C:\Program Files\Emerald\emerald.exe"), "42");
+        let (body, outer) = downgrade_scripts(Path::new(r"C:\Users\O'Neil\AppData\Local\Emerald\update\Emerald.msi"), Path::new(r"C:\u\Emerald.ps1"), Path::new(r"C:\Program Files\Emerald\emerald.exe"), "42", &msi_folders(Some(r"D:\Apps\Emerald\".into()), None));
         println!("--- script\n{body}\n--- command\n{outer}");
         let remove = body.find("/x ").unwrap();
         let install = body.find("/i ").unwrap();
         assert!(remove < install);
         assert!(body.contains("O''Neil"), "single quotes are doubled for PowerShell");
         assert!(outer.contains("Wait-Process -Id 42") && outer.contains("-Verb RunAs"));
+    }
+    #[test]
+    fn updates_keep_the_chosen_folders() {
+        let f = msi_folders(Some(r"D:\Apps\Emerald\".into()), Some(r"E:\O'Neil\Vaults".into()));
+        assert_eq!(f, r#" INSTALL="D:\Apps\Emerald" VAULTSDIR="E:\O''Neil\Vaults""#);
+        assert_eq!(msi_folders(None, None), "");
+        assert_eq!(msi_folders(Some(r"D:\".into()), None), "", "a drive root is left to the registry");
     }
     #[test]
     fn checksums_are_found_by_file_name() {
