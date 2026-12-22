@@ -91,6 +91,14 @@ jobs:
     env:
       # The version the app reports and the installers carry (src/update.rs, package.py).
       EMERALD_VERSION: ${{ needs.version.outputs.version }}
+      # Empty repository variables resolve to false: existing unsigned builds keep working.
+      EMERALD_WINDOWS_SIGNING: ${{ vars.EMERALD_WINDOWS_SIGNING || 'false' }}
+      EMERALD_MACOS_SIGNING: ${{ vars.EMERALD_MACOS_SIGNING || 'false' }}
+      EMERALD_MACOS_NOTARIZE: ${{ vars.EMERALD_MACOS_NOTARIZE || 'false' }}
+      WINDOWS_SIGNING_THUMBPRINT: ${{ vars.WINDOWS_SIGNING_THUMBPRINT }}
+      WINDOWS_SIGNING_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGNING_TIMESTAMP_URL || 'http://timestamp.digicert.com' }}
+      MACOS_SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+      MACOS_INSTALLER_IDENTITY: ${{ vars.MACOS_INSTALLER_IDENTITY }}
     steps:
       - uses: actions/checkout@v4
       - name: Install native WebView build dependencies
@@ -121,6 +129,22 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add --global WixToolset.UI.wixext/5.0.2
+      - name: Prepare optional Windows signing certificate
+        if: runner.os == 'Windows' && vars.EMERALD_WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        run: ./packaging/windows-signing-store.ps1 prepare
+        env:
+          WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.WINDOWS_SIGNING_PFX_BASE64 }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+      - name: Prepare optional macOS signing keychain
+        if: runner.os == 'macOS' && vars.EMERALD_MACOS_SIGNING == 'true'
+        run: python3 packaging/macos-keychain.py
+        env:
+          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_NOTARY_API_KEY_BASE64: ${{ secrets.MACOS_NOTARY_API_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
       - run: python packaging/package.py
       - if: runner.os == 'Linux'
         run: |
@@ -143,6 +167,14 @@ jobs:
             dist/*.flatpak
             dist/*.deb
             dist/*.dmg
+            dist/signing-*.json
+      - name: Clean up Windows signing certificate
+        if: always() && runner.os == 'Windows' && vars.EMERALD_WINDOWS_SIGNING == 'true'
+        shell: pwsh
+        run: ./packaging/windows-signing-store.ps1 cleanup
+      - name: Clean up macOS signing keychain
+        if: always() && runner.os == 'macOS' && vars.EMERALD_MACOS_SIGNING == 'true'
+        run: python3 packaging/macos-keychain.py cleanup
 
   # The Android app (mobile/), as a signed APK for 64-bit ARM phones.
   android:
@@ -263,7 +295,11 @@ jobs:
           mv emerald.flatpak Emerald-Client_Linux_x64.flatpak
           assets=(Emerald-Client_Windows_x64.msi Emerald-Server_Windows_x64.msi Emerald-Client_macOS_Arm64.dmg Emerald-Server_macOS_Arm64.dmg Emerald-Client_macOS_Intel_x64.dmg Emerald-Server_macOS_Intel_x64.dmg Emerald-Client_Linux_x64.deb Emerald-Server_Linux_x64.deb Emerald-Client_Linux_x64.flatpak Emerald-Client_Android_arm64.apk)
           for asset in "${assets[@]}"; do test -s "$asset"; done
+          python ../source/packaging/signing.py --summary .
+          assets+=(SIGNING.json)
+          # Signing, notarization and stapling finish before these final-byte checksums.
           sha256sum "${assets[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
           # On a tag push the tag exists; on main, the release creates it at this commit.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then target=(--verify-tag); else target=(--target "$GITHUB_SHA"); fi
           # The version's CHANGELOG.md section comes first; Emerald shows the part before the
@@ -283,7 +319,11 @@ jobs:
               echo "A pre-release for the Beta or Nightly update channel (Settings › Updates in Emerald), built from ${GITHUB_SHA::7}. It may have bugs."
               echo
             fi
-            echo "Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. Installers are unsigned."
+            echo "Install the client on each desktop and the server on the machine that stores the shared vault. Setup instructions are in the README. The verified packaging results are recorded in SIGNING.json:"
+            echo
+            python ../source/packaging/signing.py --describe SIGNING.json
+            echo
+            echo "When signing is not enabled, desktop installers remain unsigned. Check signatures with the native operating-system tools; SHA256SUMS does not replace publisher verification."
             echo
             echo "**Android (preview):** install Emerald-Client_Android_arm64.apk on a 64-bit Android phone (Android 7 or later). Android asks you to allow installing apps from your browser or file manager first."
           } > ../notes.md
