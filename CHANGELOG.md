@@ -14,7 +14,7 @@ Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premad
 the next minor version with `-beta.N` or `-nightly.N` (counting from 1) (the five newest of each are kept),
 with notes from `## Unreleased`.
 
-## Unreleased
+## 2.5.0
 
 - Share a note as a web link: right-click a note › **Share link…**. Anyone with the link can read the note in a browser, without an account; they can't change it. The link always shows the version on your sync server, and **Stop sharing** turns it off. Needs a vault that syncs with Emerald Server 2.5 or later.
 - Move notes and folders by dragging them onto a folder in the file list, or under the list for the top level. Folders have **Move folder…** in their menu, and the move window lists every folder, empty ones too. Moves happen on disk and, when the vault syncs, on the server.
