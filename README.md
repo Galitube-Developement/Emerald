@@ -15,10 +15,11 @@ No account, no cloud lock-in, no telemetry. Just `.md` files you own.
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ecc71)](LICENSE.md)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust)](https://www.rust-lang.org)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-555)
+[![Discord](https://img.shields.io/badge/Discord-join%20us-5865F2?logo=discord&logoColor=white)](https://discord.gg/tdwvcUE59N)
 
 <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 
-[**⬇ Download**](#download) · [Tour](#tour) · [Features](#features) · [Shortcuts](#shortcuts) · [Self-host sync](#self-host) · [Build from source](#build)
+[**⬇ Download**](#download) · [Tour](#tour) · [Features](#features) · [Shortcuts](#shortcuts) · [Self-host sync](#self-host) · [Build from source](#build) · [Discord](https://discord.gg/tdwvcUE59N)
 
 </div>
 
