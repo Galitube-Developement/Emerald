@@ -192,7 +192,7 @@ EmeraldVault/              ← --folder
 └── (main vault files)     ← used when a client leaves "Server vault" empty
 ```
 
-Clients create vaults for you: **Settings › Vaults › Import a folder…** uploads a folder from that computer into `Vaults/<name>/`, and **Connect to a server…** downloads one on another computer or creates a new one there. All vaults on a server share its token. Emerald 2.0 clients keep using the main vault.
+Clients create vaults for you: **Settings › Vaults › Import a folder…** uploads a folder from that computer into `Vaults/<name>/`, and **Connect to a server…** downloads one on another computer or creates a new one there. The server token opens all of them; other people can get access to single vaults (see below). Only Markdown notes (`.md`) sync: the server refuses other files. Emerald 2.0 clients keep using the main vault.
 
 ## 2. Connect clients on the same computer
 
@@ -216,6 +216,12 @@ emerald-server --folder "/path/to/server-vault" --pair --public-url https://note
 The QR code holds the address and the one-time code, never the token.
 
 On the new device, open **Settings › Sync › Pair with a code**, enter the server's address and the code, and press **Pair**. Emerald receives the token from the server, lists its vaults, and you press **Connect**. A device that already syncs can make more codes at any time with **Settings › Devices › Add another device**, which also shows the code as a QR code for phones. Each code works once and expires after ten minutes; after ten wrong codes in a minute the server stops accepting codes for a minute. Pairing hands the device the server token, so it has the same access as any other client.
+
+### Give someone else only some vaults
+
+In **Settings › Devices**, under **Share vaults with someone else**, tick the vaults and press **Make a code**. The other person enters the code like any pairing code, but gets a token of their own: they can read and edit those vaults, and the server refuses them everything else, including the names of your other vaults and making codes. The same page lists who has access and ends it with **End access**; notes they already downloaded stay with them, and web links they made with **Share link…** keep working until you remove them. The server and the app that makes the code both need the version after 2.5; the other person's app can be older.
+
+Devices paired with a normal code, or with the token itself, hold the server token and keep seeing every vault. To limit someone who already has it, start the server with a new token, pair your own devices again, and give them a code for their vaults. A new server token also ends everyone's access to single vaults. The list is kept in `.emerald/access.json` in the server folder; it holds hashes, not the tokens.
 
 ## 3. Connect over a network
 

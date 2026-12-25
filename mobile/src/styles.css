@@ -1414,6 +1414,9 @@ mark {
   color: var(--md-on-primary);
   background: var(--md-primary);
 }
+.form + .pair-code {
+  margin-top: 12px;
+}
 .pair-code {
   width: 100%;
   font: 400 32px/40px var(--font-mono);

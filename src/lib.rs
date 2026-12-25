@@ -63,6 +63,11 @@ pub fn target(root: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(p)
 }
+/// Whether a file is a note. Only notes sync; pictures and other files stay on the computer
+/// they are on.
+pub fn is_note(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("md"))
+}
 /// Server folder that holds the named vaults: `<server folder>/Vaults/<name>/…`.
 pub const VAULTS_DIR: &str = "Vaults";
 fn is_reserved_top(first: &str) -> bool {
@@ -200,43 +205,47 @@ pub struct Vault {
 }
 /// How long a pairing code works after it is made.
 pub const PAIR_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-/// One-time codes that let a new device fetch the server token without anyone typing it.
+/// One-time codes that let a new device fetch a token without anyone typing it: the server
+/// token, or one that opens only some vaults ([`access`]).
 /// A code is made by someone who already holds the token (or by the server operator at
 /// start) and works once, for ten minutes. Wrong guesses pause redeeming for everyone.
 #[derive(Default)]
 pub struct Pairing {
-    codes: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    codes: Mutex<std::collections::HashMap<String, (std::time::Instant, access::Pass)>>,
     /// Recent failed redeem attempts, to slow down guessing.
     fails: Mutex<Vec<std::time::Instant>>,
 }
 /// Letters and digits that can't be mistaken for each other when read aloud or retyped.
 const PAIR_ALPHABET: &[u8] = b"ACDEFGHJKMNPQRTUVWXY34679";
 impl Pairing {
-    /// A fresh code like `K7QM-9XAT`.
+    /// A fresh code like `K7QM-9XAT` for the whole server.
     pub fn issue(&self) -> String {
+        self.issue_for(access::Pass::Full)
+    }
+    pub fn issue_for(&self, pass: access::Pass) -> String {
         use rand::Rng;
         let mut rng = rand::thread_rng();
         let raw: String = (0..8).map(|_| PAIR_ALPHABET[rng.gen_range(0..PAIR_ALPHABET.len())] as char).collect();
         let code = format!("{}-{}", &raw[..4], &raw[4..]);
         let mut codes = self.codes.lock().unwrap();
-        codes.retain(|_, t| t.elapsed() < PAIR_TTL);
-        codes.insert(raw, std::time::Instant::now());
+        codes.retain(|_, (t, _)| t.elapsed() < PAIR_TTL);
+        codes.insert(raw, (std::time::Instant::now(), pass));
         code
     }
-    /// Use up a code. True when it was valid; false when unknown, used or expired, or
-    /// when too many wrong codes were tried in the last minute.
-    pub fn redeem(&self, code: &str) -> bool {
+    /// Use up a code. Says what it opens; `None` when unknown, used or expired, or when too
+    /// many wrong codes were tried in the last minute.
+    pub fn redeem(&self, code: &str) -> Option<access::Pass> {
         let mut fails = self.fails.lock().unwrap();
         fails.retain(|t| t.elapsed() < std::time::Duration::from_secs(60));
         if fails.len() >= 10 {
-            return false;
+            return None;
         }
         let key = normalize_pair_code(code);
-        let ok = matches!(self.codes.lock().unwrap().remove(&key), Some(t) if t.elapsed() < PAIR_TTL);
-        if !ok {
+        let pass = self.codes.lock().unwrap().remove(&key).filter(|(t, _)| t.elapsed() < PAIR_TTL).map(|(_, p)| p);
+        if pass.is_none() {
             fails.push(std::time::Instant::now());
         }
-        ok
+        pass
     }
 }
 /// `k7qm 9xat`, `K7QM-9XAT` and `K7QM9XAT` are the same code.
@@ -265,13 +274,6 @@ type ErrResp = (StatusCode, String);
 fn bad(e: impl ToString) -> ErrResp {
     (StatusCode::BAD_REQUEST, e.to_string())
 }
-fn check(v: &Vault, h: &HeaderMap) -> Result<(), ErrResp> {
-    if v.auth(h) {
-        Ok(())
-    } else {
-        Err((StatusCode::UNAUTHORIZED, "Authentication required".into()))
-    }
-}
 /// Which vault a request is for: the server's main folder, or a named vault under `Vaults/`.
 enum Scope {
     Main,
@@ -298,11 +300,21 @@ impl Scope {
         if matches!(self, Scope::Main) && is_reserved_top(name.split('/').next().unwrap_or("")) {
             return Err(bad("The Vaults folder is reserved for named vaults"));
         }
-        target(&self.root(v)?, name).map_err(bad)
+        let p = target(&self.root(v)?, name).map_err(bad)?;
+        if matches!(self, Scope::Main) {
+            // The disk may know a folder by a second name, such as Windows' short EMERAL~1 for
+            // .emerald. Look at where the path really leads.
+            let real = p.ancestors().find(|a| a.exists()).and_then(|a| a.canonicalize().ok());
+            let first = real.as_deref().and_then(|r| r.strip_prefix(&v.root).ok()).map(|r| r.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()).unwrap_or_default());
+            if first.is_none_or(|f| f.starts_with('.') || is_reserved_top(&f)) {
+                return Err(bad("Invalid vault path"));
+            }
+        }
+        Ok(p)
     }
 }
 fn list_in(v: &Vault, h: &HeaderMap, s: Scope) -> Result<Json<Index>, ErrResp> {
-    check(v, h)?;
+    access::check_vault(v, h, &s)?;
     let _g = v.lock.lock().unwrap();
     let root = s.root(v)?;
     Ok(Json(match s {
@@ -318,14 +330,19 @@ struct File {
     base: Option<String>,
 }
 fn read_in(v: &Vault, h: &HeaderMap, s: Scope, q: File) -> Result<Response, ErrResp> {
-    check(v, h)?;
+    access::check_vault(v, h, &s)?;
     let p = s.file(v, &q.name)?;
     Ok(fs::read(p).map_err(bad)?.into_response())
 }
 fn change(v: &Vault, h: &HeaderMap, s: Scope, q: File, b: Option<Bytes>) -> Result<StatusCode, ErrResp> {
-    check(v, h)?;
+    access::check_vault(v, h, &s)?;
     let _g = v.lock.lock().unwrap();
     let p = s.file(v, &q.name)?;
+    // Files stored by an earlier version stay listed, readable and deletable: older clients
+    // delete their own copy of a file that disappears from the list.
+    if b.is_some() && !is_note(&q.name) {
+        return Err((StatusCode::UNSUPPORTED_MEDIA_TYPE, "Only Markdown notes (.md) sync".into()));
+    }
     let old = match fs::read(&p) {
         Ok(b) => digest(&b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -354,7 +371,7 @@ struct After {
 /// from `after`, or after 25 seconds with the unchanged token. Clients call it in a loop to
 /// hear about other clients' uploads within a second.
 async fn changes_in(v: Vault, h: HeaderMap, s: Scope, a: After) -> Result<String, ErrResp> {
-    check(&v, &h)?;
+    access::check_vault(&v, &h, &s)?;
     let key = s.key()?;
     let mut rx = v.feed.tx.subscribe();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(25);
@@ -395,9 +412,9 @@ async fn changes(State(v): State<Vault>, h: HeaderMap, Query(a): Query<After>) -
 async fn named_changes(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<String>, Query(a): Query<After>) -> Result<String, ErrResp> {
     changes_in(v, h, Scope::Named(n), a).await
 }
-/// `GET /vaults`: the names of the server's named vaults, sorted.
+/// `GET /vaults`: the named vaults the token opens, sorted.
 async fn vaults(State(v): State<Vault>, h: HeaderMap) -> Result<Json<Vec<String>>, ErrResp> {
-    check(&v, &h)?;
+    let who = access::who(&v, &h)?;
     let _g = v.lock.lock().unwrap();
     let mut out = Vec::new();
     match fs::read_dir(v.root.join(VAULTS_DIR)) {
@@ -405,7 +422,7 @@ async fn vaults(State(v): State<Vault>, h: HeaderMap) -> Result<Json<Vec<String>
             for e in dir {
                 let e = e.map_err(bad)?;
                 let n = e.file_name().to_string_lossy().into_owned();
-                if e.file_type().map_err(bad)?.is_dir() && vault_name(&n).is_ok() {
+                if e.file_type().map_err(bad)?.is_dir() && vault_name(&n).is_ok() && who.opens(&n) {
                     out.push(n);
                 }
             }
@@ -418,27 +435,25 @@ async fn vaults(State(v): State<Vault>, h: HeaderMap) -> Result<Json<Vec<String>
 }
 /// `PUT /vaults/{name}`: create an empty named vault. Creating one that exists is fine.
 async fn create_vault(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<String>) -> Result<StatusCode, ErrResp> {
-    check(&v, &h)?;
+    let s = Scope::Named(n);
+    access::check_vault(&v, &h, &s)?;
     let _g = v.lock.lock().unwrap();
-    fs::create_dir_all(Scope::Named(n).root(&v)?).map_err(bad)?;
+    fs::create_dir_all(s.root(&v)?).map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
 }
 /// `POST /pair`: make a one-time pairing code. Needs the token.
 async fn pair_issue(State(v): State<Vault>, h: HeaderMap) -> Result<String, ErrResp> {
-    check(&v, &h)?;
+    access::check_owner(&v, &h)?;
     Ok(v.pairing.issue())
 }
 #[derive(Deserialize)]
 struct Redeem {
     code: String,
 }
-/// `POST /pair/redeem` with `{"code": "..."}`: trade a pairing code for the token.
+/// `POST /pair/redeem` with `{"code": "..."}`: trade a pairing code for a token.
 async fn pair_redeem(State(v): State<Vault>, Json(r): Json<Redeem>) -> Result<Json<serde_json::Value>, ErrResp> {
-    if v.pairing.redeem(&r.code) {
-        Ok(Json(serde_json::json!({ "token": v.token })))
-    } else {
-        Err((StatusCode::FORBIDDEN, "That pairing code is wrong, used or expired".into()))
-    }
+    let pass = v.pairing.redeem(&r.code).ok_or((StatusCode::FORBIDDEN, "That pairing code is wrong, used or expired".to_owned()))?;
+    Ok(Json(serde_json::json!({ "token": access::token_for(&v, pass)? })))
 }
 /// `GET /health`: answers 200 without a token, so hosting panels and monitors can tell that
 /// the server is up. It says nothing about the notes.
@@ -450,6 +465,8 @@ pub fn api() -> Router<Vault> {
         .route("/health", get(health))
         .route("/pair", axum::routing::post(pair_issue))
         .route("/pair/redeem", axum::routing::post(pair_redeem))
+        .route("/access", get(access::list).post(access::invite))
+        .route("/access/{id}", axum::routing::delete(access::remove))
         .route("/files", get(list))
         .route("/file", get(read).put(write).delete(remove))
         .route("/changes", get(changes))
@@ -465,6 +482,7 @@ pub fn api() -> Router<Vault> {
         .route("/s/{id}", get(share::view))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
+pub mod access;
 pub mod markdown;
 pub mod mcp;
 pub mod pairlink;

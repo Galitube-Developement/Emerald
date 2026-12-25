@@ -2,6 +2,7 @@
 // Each hook returns props to spread on an element. They use pointer events, so they also
 // work with a mouse while trying the app on a computer.
 import { useRef, type PointerEvent as RPointerEvent } from "react";
+import { flingDirection } from "./fling";
 import { haptic } from "./haptics";
 
 type PE = RPointerEvent<HTMLElement>;
@@ -100,26 +101,37 @@ export function useSwipeRow(onSwipe: () => void, threshold = 110) {
   };
 }
 
+/** Whether something under the finger scrolls sideways itself, like a wide table or code block. */
+function scrollsSideways(from: EventTarget, within: HTMLElement) {
+  for (let el = from as HTMLElement | null; el && el !== within; el = el.parentElement) {
+    if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
+  }
+  return false;
+}
+
 /** Horizontal fling anywhere on an element: left or right, for paging. */
 export function useFling(onLeft?: () => void, onRight?: () => void) {
-  const s = useRef<{ x: number; y: number; t: number } | null>(null);
+  const s = useRef<{ x: number; y: number; t: number; row: boolean } | null>(null);
   return {
-    onTouchStart: (e: React.TouchEvent) => {
-      if (e.touches.length !== 1) return (s.current = null);
-      s.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() };
+    onTouchStart: (e: React.TouchEvent<HTMLElement>) => {
+      s.current = null;
+      const el = e.target as HTMLElement;
+      // Sheets and dialogs drawn over the element, and sliders, keep their own drags.
+      if (e.touches.length !== 1 || el.closest(".scrim, input[type=range]") || scrollsSideways(el, e.currentTarget)) return;
+      s.current = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), row: !!el.closest(".row-wrap") };
     },
     onTouchEnd: (e: React.TouchEvent) => {
       const st = s.current;
       s.current = null;
       if (!st || window.getSelection()?.toString()) return;
       const t = e.changedTouches[0];
-      const dx = t.clientX - st.x;
-      const dy = t.clientY - st.y;
-      const fast = Date.now() - st.t < 500;
-      // Leave the screen edges to the drawer gesture.
-      if (st.x < 28 || !fast || Math.abs(dx) < 80 || Math.abs(dy) > Math.abs(dx) * 0.6) return;
-      if (dx < 0) onLeft?.();
-      else onRight?.();
+      const dir = flingDirection({ x: st.x, dx: t.clientX - st.x, dy: t.clientY - st.y, ms: Date.now() - st.t });
+      // Swiping a row to the left moves that note to the Trash instead.
+      if (dir === "left" && !st.row) onLeft?.();
+      else if (dir === "right") onRight?.();
+    },
+    onTouchCancel: () => {
+      s.current = null;
     },
   };
 }
@@ -162,6 +174,11 @@ export function usePullToRefresh(onRefresh: () => void, distance = 72) {
         }
         set(0);
         if (st.armed) onRefresh();
+      },
+      // Android took the touch over (a notification, its own gesture): put things back.
+      onTouchCancel: () => {
+        s.current = null;
+        set(0);
       },
     },
   };

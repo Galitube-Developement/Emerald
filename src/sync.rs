@@ -131,7 +131,32 @@ pub fn pair(server: &str, code: &str) -> Result<String> {
 pub fn issue_pair(c: &Connection) -> Result<String> {
     let r = client(true)?.post(server_url(&c.server)?.join("pair")?).bearer_auth(&c.token).send()?;
     ensure!(r.status() != reqwest::StatusCode::NOT_FOUND, "This server can't pair devices yet. Update emerald-server to the latest version");
+    ensure!(r.status() != reqwest::StatusCode::FORBIDDEN, "Only the owner of this server can add devices. Ask them for another code");
     Ok(r.error_for_status()?.text()?)
+}
+const NO_GUESTS: &str = "This server can't share single vaults yet. Update emerald-server to the latest version";
+const OWNER_ONLY: &str = "Only the owner of this server can choose who sees which vault";
+/// Ask the server for a one-time code that opens only `vaults` (`""` is the main vault), for
+/// someone else. An older server has no such route, so it can't hand out full access instead.
+pub fn issue_guest(c: &Connection, name: &str, vaults: &[String]) -> Result<String> {
+    let r = client(true)?.post(server_url(&c.server)?.join("access")?).bearer_auth(&c.token).json(&serde_json::json!({ "name": name, "vaults": vaults })).send()?;
+    ensure!(r.status() != reqwest::StatusCode::NOT_FOUND, NO_GUESTS);
+    ensure!(r.status() != reqwest::StatusCode::FORBIDDEN, OWNER_ONLY);
+    Ok(r.error_for_status()?.text()?)
+}
+/// Who has access to only some of the server's vaults.
+pub fn guests(c: &Connection) -> Result<Vec<crate::access::Guest>> {
+    let r = client(true)?.get(server_url(&c.server)?.join("access")?).bearer_auth(&c.token).send()?;
+    ensure!(r.status() != reqwest::StatusCode::NOT_FOUND, NO_GUESTS);
+    ensure!(r.status() != reqwest::StatusCode::FORBIDDEN, OWNER_ONLY);
+    Ok(r.error_for_status()?.json()?)
+}
+/// End someone's access. What they already downloaded stays on their device.
+pub fn remove_guest(c: &Connection, id: &str) -> Result<()> {
+    let mut url = server_url(&c.server)?;
+    url.path_segments_mut().map_err(|_| anyhow!("Invalid server URL"))?.pop_if_empty().extend(["access", id]);
+    client(true)?.delete(url).bearer_auth(&c.token).send()?.error_for_status()?;
+    Ok(())
 }
 /// Named vaults on a server, sorted by name.
 pub fn vaults(server: &str, token: &str) -> Result<Vec<String>> {
@@ -154,6 +179,7 @@ pub fn create_vault(server: &str, token: &str, name: &str) -> Result<()> {
         r.status() != reqwest::StatusCode::NOT_FOUND && r.status() != reqwest::StatusCode::METHOD_NOT_ALLOWED,
         "This server has no named vaults. Update emerald-server to version 2.1 or later"
     );
+    ensure!(r.status() != reqwest::StatusCode::FORBIDDEN, "You don't have access to that vault. Pick one that is shared with you, or ask the owner of the server");
     r.error_for_status()?;
     Ok(())
 }
@@ -291,7 +317,9 @@ pub fn run_with(v: Vault, c: Connection) -> Result<Summary> {
         .keys()
         .chain(remote.keys())
         .chain(base.keys())
-        .filter(|n| !unreadable.contains(*n))
+        // Only notes sync. Other files stay as they are on both sides, also ones an earlier
+        // version uploaded, so nobody's pictures are deleted.
+        .filter(|n| is_note(n) && !unreadable.contains(*n))
         .cloned()
         .collect();
     let mut sum = Summary { skipped: problems, ..Summary::default() };
@@ -653,5 +681,153 @@ mod tests {
         assert_ne!(next, first);
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
         assert_eq!(wait_for_change(&c, "").unwrap().unwrap(), next);
+    }
+    #[test]
+    fn only_notes_sync_and_attachments_stay_where_they_are() {
+        let token = "t".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        let local = tempfile::tempdir().unwrap();
+        fs::write(local.path().join("Note.md"), "a").unwrap();
+        fs::write(local.path().join("chart.png"), "img").unwrap();
+        fs::write(local.path().join("zz.MD"), "z").unwrap();
+        // An earlier version synced the picture: it is on the server and in the saved state.
+        fs::write(server.path().join("chart.png"), "img").unwrap();
+        let state = local.path().join(format!(".emerald-sync-{}.json", digest(vault_url(&url, None).unwrap().as_str().as_bytes())));
+        fs::write(&state, serde_json::to_vec(&Index::from([("chart.png".to_owned(), digest(b"img"))])).unwrap()).unwrap();
+        fs::write(local.path().join("new.pdf"), "pdf").unwrap();
+        fs::write(server.path().join("other.zip"), "zip").unwrap();
+        let s = sync_with(local.path(), &url, &token, None);
+        assert_eq!((s.sent, s.received, s.skipped.len()), (2, 0, 0), "{s:?}");
+        assert!(local.path().join("chart.png").exists() && server.path().join("chart.png").exists());
+        assert!(local.path().join("new.pdf").exists() && !server.path().join("new.pdf").exists());
+        assert!(!local.path().join("other.zip").exists());
+        // Gone from either side: the other side keeps its copy.
+        fs::remove_file(server.path().join("chart.png")).unwrap();
+        sync_with(local.path(), &url, &token, None);
+        assert!(local.path().join("chart.png").exists());
+        fs::remove_file(local.path().join("chart.png")).unwrap();
+        fs::write(server.path().join("chart.png"), "img").unwrap();
+        sync_with(local.path(), &url, &token, None);
+        assert!(server.path().join("chart.png").exists());
+        // The server refuses other files itself, and still lists the old ones, because an
+        // older client would delete its own copy of a file that vanished from the list.
+        let put = |n: &str| Client::new().put(format!("{url}/file")).query(&[("name", n), ("base", "")]).bearer_auth(&token).body("x").send().unwrap().status();
+        assert_eq!(put("evil.exe"), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(put("md"), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(put("ok.md"), reqwest::StatusCode::NO_CONTENT);
+        let list: Index = Client::new().get(format!("{url}/files")).bearer_auth(&token).send().unwrap().json().unwrap();
+        assert!(list.contains_key("chart.png"));
+    }
+    #[test]
+    fn the_main_vault_opens_neither_named_vaults_nor_the_server_files() {
+        let token = "o".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        create_vault(&url, &token, "Private").unwrap();
+        fs::write(server.path().join("Vaults/Private/Diary.md"), "secret").unwrap();
+        let owner = Connection { server: url.clone(), token: token.clone(), vault: None };
+        let guest = pair(&url, &issue_guest(&owner, "Ben", &[String::new()]).unwrap()).unwrap();
+        assert!(test(&url, &guest, None).is_ok());
+        assert!(vaults(&url, &guest).unwrap().is_empty());
+        assert!(test(&url, &guest, Some("Private")).unwrap_err().to_string().contains("403"));
+        // Windows can give .emerald a second, short name without the dot, such as EMERAL~1.
+        let mut names = vec![".emerald".to_owned()];
+        #[cfg(windows)]
+        {
+            let out = std::process::Command::new("cmd").args(["/c", "dir", "/x", "/a"]).current_dir(server.path()).output().unwrap();
+            let out = String::from_utf8_lossy(&out.stdout).into_owned();
+            let line = out.lines().find(|l| l.trim_end().ends_with(".emerald")).unwrap().to_owned();
+            names.extend(line.split_whitespace().find(|w| w.contains('~')).map(str::to_owned));
+        }
+        println!("names tried: {names:?}");
+        for n in &names {
+            for f in ["access.json", "new.md"] {
+                let get = Client::new().get(format!("{url}/file")).query(&[("name", format!("{n}/{f}"))]).bearer_auth(&guest).send().unwrap();
+                assert!(!get.status().is_success(), "{n}/{f}");
+                let put = Client::new().put(format!("{url}/file")).query(&[("name", format!("{n}/{f}")), ("base", String::new())]).bearer_auth(&guest).body("x").send().unwrap();
+                assert!(!put.status().is_success(), "{n}/{f}");
+            }
+        }
+        // Ordinary new folders still work.
+        let put = Client::new().put(format!("{url}/file")).query(&[("name", "a/b/c.md"), ("base", "")]).bearer_auth(&guest).body("x").send().unwrap();
+        assert!(put.status().is_success());
+    }
+    #[test]
+    fn someone_else_gets_only_the_vaults_you_picked() {
+        let token = "o".repeat(40);
+        let server = tempfile::tempdir().unwrap();
+        let url = serve(server.path(), &token);
+        for v in ["Private", "Team"] {
+            create_vault(&url, &token, v).unwrap();
+        }
+        let owner = Connection { server: url.clone(), token: token.clone(), vault: Some("Private".into()) };
+        let local = tempfile::tempdir().unwrap();
+        fs::write(local.path().join("Diary.md"), "secret").unwrap();
+        sync_with(local.path(), &url, &token, Some("Private"));
+        let secret_link = share(&owner, "Diary.md").unwrap();
+        let secret_id = secret_link.rsplit('/').next().unwrap();
+
+        assert!(issue_guest(&owner, "Anna", &[]).is_err(), "no vaults");
+        let code = issue_guest(&owner, "Anna", &["Team".into()]).unwrap();
+        let guest = pair(&url, &code).unwrap();
+        assert!(pair(&url, &code).is_err(), "works once");
+        assert!(guest.len() >= 32 && guest != token);
+
+        // Their vault works in full, and connecting (create + test) does too.
+        assert_eq!(vaults(&url, &guest).unwrap(), vec!["Team".to_owned()]);
+        create_vault(&url, &guest, "Team").unwrap();
+        test(&url, &guest, Some("Team")).unwrap();
+        let theirs = tempfile::tempdir().unwrap();
+        fs::write(theirs.path().join("Plan.md"), "plan").unwrap();
+        assert_eq!(sync_with(theirs.path(), &url, &guest, Some("Team")).sent, 1);
+        let g = Connection { server: url.clone(), token: guest.clone(), vault: Some("Team".into()) };
+        assert!(wait_for_change(&g, "").unwrap().is_some());
+        share(&g, "Plan.md").unwrap();
+
+        // Everything else is refused, with 403 rather than the 404 of an old server.
+        use reqwest::{Method, StatusCode};
+        let status = |m: Method, path: &str| Client::new().request(m, format!("{url}/{path}")).bearer_auth(&guest).json(&serde_json::json!({ "name": "x", "vaults": ["Private"] })).send().unwrap().status();
+        for (m, path) in [
+            (Method::GET, "files"),
+            (Method::GET, "file?name=a.md"),
+            (Method::PUT, "file?name=a.md&base="),
+            (Method::DELETE, "file?name=a.md&base="),
+            (Method::GET, "changes"),
+            (Method::POST, "share?name=a.md"),
+            (Method::GET, "vaults/Private/files"),
+            (Method::GET, "vaults/Private/file?name=Diary.md"),
+            (Method::PUT, "vaults/Private/file?name=a.md&base="),
+            (Method::DELETE, "vaults/Private/file?name=Diary.md&base="),
+            (Method::GET, "vaults/Private/changes"),
+            (Method::POST, "vaults/Private/share?name=Diary.md"),
+            (Method::PUT, "vaults/Private"),
+            (Method::PUT, "vaults/New"),
+            (Method::POST, "pair"),
+            (Method::POST, "access"),
+            (Method::GET, "access"),
+            (Method::DELETE, "access/abc"),
+        ] {
+            assert_eq!(status(m.clone(), path), StatusCode::FORBIDDEN, "{m} {path}");
+        }
+        let seen: Vec<crate::share::Link> = Client::new().get(format!("{url}/shares")).bearer_auth(&guest).send().unwrap().json().unwrap();
+        assert!(seen.iter().all(|l| l.vault.as_deref() == Some("Team")) && seen.len() == 1);
+        assert_eq!(status(Method::DELETE, &format!("shares/{secret_id}")), StatusCode::FORBIDDEN);
+        assert_eq!(Client::new().get(&secret_link).send().unwrap().status(), StatusCode::OK);
+
+        // The token itself isn't stored, access survives a restart, and ends with the owner's token.
+        assert!(!fs::read_to_string(server.path().join(".emerald/access.json")).unwrap().contains(&guest));
+        let again = serve(server.path(), &token);
+        assert_eq!(vaults(&again, &guest).unwrap(), vec!["Team".to_owned()]);
+        assert!(vaults(&serve(server.path(), &"n".repeat(40)), &guest).is_err());
+
+        // The owner sees who has access and can end it.
+        let list = guests(&owner).unwrap();
+        assert_eq!((list.len(), list[0].name.as_str(), list[0].vaults.clone()), (1, "Anna", vec!["Team".to_owned()]));
+        remove_guest(&owner, &list[0].id).unwrap();
+        assert!(vaults(&url, &guest).is_err());
+        assert!(guests(&owner).unwrap().is_empty());
+        // The owner's own devices still get everything.
+        assert_eq!(pair(&url, &issue_pair(&owner).unwrap()).unwrap(), token);
     }
 }

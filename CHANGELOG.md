@@ -14,6 +14,13 @@ Nightly. Pre-releases need no version bump: every push to `BetaAlpha` or `premad
 the next minor version with `-beta.N` or `-nightly.N` (counting from 1) (the five newest of each are kept),
 with notes from `## Unreleased`.
 
+## Unreleased
+
+- Share single vaults with someone else: under **Settings › Devices**, tick the vaults and make a code. The person who uses it sees and edits only those vaults, and you can end their access at any time. Your server needs this version too. Devices that are already paired keep access to every vault
+- Only notes (`.md`) sync now. Pictures and other files stay on the computer they are on; nothing that was already synced is deleted. Update all your devices together with the server: an older Emerald stops with a sync error when it tries to upload another kind of file
+- Android: swipe sideways on the home screen to change tabs, and swipe right in a note to go back to your notes. Swiping over a wide table or code block scrolls it instead of leaving the note
+- Android: sliding your finger after a long press on a note no longer moves it to the Trash
+
 ## 2.5.0
 
 - Share a note as a web link: right-click a note › **Share link…**. Anyone with the link can read the note in a browser, without an account; they can't change it. The link always shows the version on your sync server, and **Stop sharing** turns it off. Needs a vault that syncs with Emerald Server 2.5 or later.

@@ -29,7 +29,9 @@ private storage and sync with any Emerald Server.
 | Swipe a note or folder to the left | Move it to the Trash, with Undo |
 | Long-press a note or folder | Rename, move, duplicate, copy link, new note here… |
 | Pull down on the note list | Sync now |
-| Fling sideways in a note | Back / forward through opened notes |
+| Swipe sideways on the home screen | Next / previous tab |
+| Swipe sideways in a note | Back / forward through opened notes; with nothing to go back to, your notes |
+| Swipe right on the note list or search over a note | Close it |
 | Long-press a link in a note | Peek at the note |
 | Graph: drag, pinch, tap, double-tap | Pan, zoom, select, open |
 | Drag a sheet down by its handle | Close it |

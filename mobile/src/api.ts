@@ -120,11 +120,21 @@ export const api = {
     invoke<SyncResult>("sync_connect", { server, token, vault, create }),
   syncDisconnect: () => invoke<void>("sync_disconnect"),
   syncIssueCode: () => invoke<string>("sync_issue_code"),
+  syncPeople: () => invoke<People>("sync_people"),
+  /** A one-time code for someone else that opens only these vaults ("" is the main vault). */
+  syncIssueGuest: (name: string, vaults: string[]) => invoke<string>("sync_issue_guest", { name, vaults }),
+  syncRemoveGuest: (id: string) => invoke<void>("sync_remove_guest", { id }),
   updateCheck: (switched = false) => invoke<UpdateInfo | null>("update_check", { switched }),
   updateChannel: (channel: Channel) => invoke<void>("update_channel", { channel }),
   /** "installing": Android's installer is open. "permission": allow Emerald to install apps first. */
   updateInstall: () => invoke<"installing" | "permission">("update_install"),
 };
+
+/** The server's vaults, and who has access to only some of them. */
+export interface People {
+  vaults: string[];
+  guests: Array<{ id: string; name: string; vaults: string[] }>;
+}
 
 export function onSynced(cb: (r: SyncResult) => void): Promise<UnlistenFn> {
   return listen<SyncResult>("synced", (e) => cb(e.payload));

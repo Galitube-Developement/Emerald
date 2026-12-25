@@ -543,6 +543,36 @@ async fn sync_issue_code(app: Shared<'_>) -> Result<String, String> {
     .await
 }
 
+/// The server's vaults, and who has access to only some of them (Settings › Devices).
+#[derive(Serialize)]
+struct People {
+    vaults: Vec<String>,
+    guests: Vec<emerald::access::Guest>,
+}
+fn synced_connection(a: &App) -> Result<Connection> {
+    let o = a.current()?;
+    a.connection(&o.name).ok_or_else(|| anyhow!("Connect this vault to a server first"))
+}
+#[tauri::command]
+async fn sync_people(app: Shared<'_>) -> Result<People, String> {
+    blocking(&app, |a| {
+        let c = synced_connection(a)?;
+        // Asked first: only the owner may, and an older server says so here.
+        let guests = sync::guests(&c)?;
+        Ok(People { vaults: sync::vaults(&c.server, &c.token)?, guests })
+    })
+    .await
+}
+/// A one-time code for someone else that opens only `vaults` (`""` is the main vault).
+#[tauri::command]
+async fn sync_issue_guest(app: Shared<'_>, name: String, vaults: Vec<String>) -> Result<String, String> {
+    blocking(&app, move |a| sync::issue_guest(&synced_connection(a)?, &name, &vaults)).await
+}
+#[tauri::command]
+async fn sync_remove_guest(app: Shared<'_>, id: String) -> Result<(), String> {
+    blocking(&app, move |a| sync::remove_guest(&synced_connection(a)?, &id)).await
+}
+
 /// Download a server vault into a new local vault of the same name and open it.
 #[tauri::command]
 async fn vault_from_server(app: Shared<'_>, handle: tauri::AppHandle, server: String, token: Option<String>, vault: Option<String>) -> Result<SyncResult, String> {
@@ -826,6 +856,9 @@ pub fn run() {
             sync_connect,
             sync_disconnect,
             sync_issue_code,
+            sync_people,
+            sync_issue_guest,
+            sync_remove_guest,
             update_check,
             update_channel,
             update_install,

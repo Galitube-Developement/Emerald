@@ -122,11 +122,18 @@ export function FileTree() {
 function Row({ node, depth, open, active, onTap, onMenu }: { node: Node; depth: number; open: boolean; active: boolean; onTap: () => void; onMenu: () => void }) {
   const s = useStore();
   const ui = useUI();
-  const press = useLongPress(onMenu, () => {
-    if (!node.dir && !isNote(node.path)) ui.toast("Attachments open on a computer for now");
-    else onTap();
-  });
   const swipe = useSwipeRow(() => s.remove(node.path));
+  const press = useLongPress(
+    () => {
+      // The menu is open: the same finger sliding left must not trash the note as well.
+      swipe.onPointerCancel();
+      onMenu();
+    },
+    () => {
+      if (!node.dir && !isNote(node.path)) ui.toast("Attachments open on a computer for now");
+      else onTap();
+    },
+  );
   const conflict = conflictOriginal(node.path) !== null;
   // The two handler sets share pointer events; run both.
   const handlers = {

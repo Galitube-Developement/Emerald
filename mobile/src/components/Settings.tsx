@@ -1,7 +1,7 @@
 // Settings in groups (Sync, General, Preferences, About), like the desktop's Settings window.
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useState } from "react";
-import { api, badName, errText, PLAY, type Channel, type SyncInfo, type UpdateInfo } from "../api";
+import { api, badName, errText, PLAY, type Channel, type People, type SyncInfo, type UpdateInfo } from "../api";
 import { copy } from "../clipboard";
 import { haptic } from "../haptics";
 import { render } from "../markdown";
@@ -195,7 +195,9 @@ function DevicesSection({ go }: { go: (s: Section) => void }) {
   return (
     <div className="section">
       <h3>Add another device</h3>
-      <p className="muted small">Make a one-time code and type it on the other device under Settings › Sync › Pair with a code. It works once, for ten minutes.</p>
+      <p className="muted small">
+        For your own devices: it opens every vault on the server. Make a one-time code and type it on the other device under Settings › Sync › Pair with a code. It works once, for ten minutes.
+      </p>
       {code ? (
         <button className="pair-code" onClick={() => copy(code).then(() => ui.toast("Code copied"))}>
           {code}
@@ -205,7 +207,79 @@ function DevicesSection({ go }: { go: (s: Section) => void }) {
           Make a pairing code
         </button>
       )}
+      <ShareVaults />
     </div>
+  );
+}
+
+/** Give someone else a code for only some of the server's vaults, and end their access. */
+function ShareVaults() {
+  const ui = useUI();
+  const [people, setPeople] = useState<People | null>(null);
+  const [problem, setProblem] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [name, setName] = useState("");
+  const [code, setCode] = useState<string | null>(null);
+  const load = () =>
+    api
+      .syncPeople()
+      .then((p) => (setPeople(p), setProblem("")))
+      .catch((e) => setProblem(errText(e)));
+  useEffect(() => void load(), []);
+  const label = (v: string) => v || "Main vault";
+  const toggle = (v: string, on: boolean) => {
+    setPicked((p) => (on ? [...p, v] : p.filter((x) => x !== v)));
+    // A code on screen no longer matches the choice.
+    setCode(null);
+  };
+  return (
+    <>
+      <h3>Share vaults with someone else</h3>
+      <p className="muted small">They can read and edit the vaults you turn on here, and see no others.</p>
+      {problem && <p className="muted small">{problem}</p>}
+      {!problem && people && (
+        <>
+          {[...people.vaults, ""].map((v) => (
+            <Toggle key={v} label={label(v)} on={picked.includes(v)} set={(on) => toggle(v, on)} />
+          ))}
+          <div className="form">
+            <label>
+              Their name, for your list
+              <input value={name} onChange={(e) => (setName(e.target.value), setCode(null))} />
+            </label>
+          </div>
+          {code ? (
+            <button className="pair-code" onClick={() => copy(code).then(() => ui.toast("Code copied"))}>
+              {code}
+            </button>
+          ) : (
+            <button className="wide" disabled={picked.length === 0} onClick={() => api.syncIssueGuest(name.trim(), picked).then(setCode).catch(ui.error)}>
+              Make a code for these vaults
+            </button>
+          )}
+          {people.guests.length > 0 && <h3>Who has access</h3>}
+          {people.guests.map((g) => (
+            <button
+              key={g.id}
+              className="vault-row"
+              onClick={async () => {
+                const who = g.name || "this person";
+                if (!(await ui.confirm(`End access for ${who}?`, "Their devices stop syncing at once. Notes they already have stay with them.", "End access", true))) return;
+                await api.syncRemoveGuest(g.id).catch(ui.error);
+                await load();
+              }}
+            >
+              <Icon name="devices" />
+              <div>
+                <div>{g.name || "No name"}</div>
+                <div className="muted small">{g.vaults.map(label).join(", ")}</div>
+              </div>
+              <Icon name="close" size={16} />
+            </button>
+          ))}
+        </>
+      )}
+    </>
   );
 }
 
@@ -509,12 +583,13 @@ function GesturesSection() {
   return (
     <div className="section">
       <ul className="gestures">
+        <li>Swipe sideways on the home screen: the next or previous tab</li>
         <li>Swipe in from the left edge: notes, search and tags</li>
         <li>Back in a note: the previous note you came from, then the home screen</li>
         <li>Swipe a note in the list to the left: move it to the Trash</li>
         <li>Long-press a note or folder: rename, move, duplicate, copy link</li>
         <li>Pull down on the note list: sync now</li>
-        <li>In Preview, fling sideways: back and forward</li>
+        <li>Swipe sideways in a note: back and forward; with nothing to go back to, your notes</li>
         <li>Long-press a link in Preview: peek at the note</li>
         <li>Graph: drag to pan, pinch to zoom, double-tap a dot to open</li>
         <li>Drag a sheet down by its handle to close it</li>

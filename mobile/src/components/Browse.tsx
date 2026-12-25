@@ -3,7 +3,8 @@
 // as a page that Back closes.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, folderOf, leaf, type Hit } from "../api";
-import { usePullToRefresh } from "../gestures";
+import { neighbour } from "../fling";
+import { useFling, usePullToRefresh } from "../gestures";
 import { haptic } from "../haptics";
 import { Icon, type IconName } from "../icons";
 import { useStore, type Tab } from "../store";
@@ -30,6 +31,20 @@ export function HomeLevel() {
     return () => document.documentElement.classList.remove("has-nav");
   }, []);
   useKeyboardClass();
+  const go = (t: Tab) => {
+    if (t === "search") s.browse("search", s.tab === "search" ? s.query : undefined);
+    else s.setTab(t);
+  };
+  const page = (dir: "left" | "right") => {
+    const t = neighbour(TABS.map(([t]) => t), s.tab, dir);
+    if (!t) return;
+    haptic.tick();
+    go(t);
+  };
+  const fling = useFling(
+    () => page("left"),
+    () => page("right"),
+  );
 
   const title =
     s.tab === "notes" ? (
@@ -44,7 +59,7 @@ export function HomeLevel() {
     );
 
   return (
-    <main className="note home-level">
+    <main className="note home-level" {...fling}>
       {s.tab !== "search" && (
         <header className="topbar">
           <div className="title-area">
@@ -73,10 +88,7 @@ export function HomeLevel() {
             key={t}
             className={s.tab === t ? "on" : ""}
             aria-current={s.tab === t ? "page" : undefined}
-            onClick={() => {
-              if (t === "search") s.browse("search", s.tab === "search" ? s.query : undefined);
-              else s.setTab(t);
-            }}
+            onClick={() => go(t)}
           >
             <span className="nav-icon ripple-host">
               <Icon name={icon} />
@@ -95,8 +107,9 @@ export function BrowsePage({ tab }: { tab: "notes" | "search" }) {
   const s = useStore();
   const close = () => s.setOverlay(null);
   useBack(true, close);
+  const fling = useFling(undefined, close);
   return (
-    <div className="page browse">
+    <div className="page browse" {...fling}>
       {tab === "notes" ? (
         <header className="topbar">
           <button className="icon-btn" onClick={close} aria-label="Back">
@@ -446,7 +459,10 @@ export function useEdgeSwipe() {
     };
     document.addEventListener("touchstart", down, { passive: true });
     document.addEventListener("touchmove", move, { passive: true });
+    const drop = () => (st = null);
+    document.addEventListener("touchcancel", drop, { passive: true });
     return () => {
+      document.removeEventListener("touchcancel", drop);
       document.removeEventListener("touchstart", down);
       document.removeEventListener("touchmove", move);
     };

@@ -82,7 +82,7 @@ export function NoteView() {
     timer.current = window.setTimeout(save, 1000);
   };
 
-  const fling = useFling(s.canForward ? s.forward : undefined, s.canBack ? s.back : undefined);
+  const fling = useFling(s.canForward ? s.forward : undefined, s.canBack ? s.back : () => s.browse("notes"));
   if (!s.open || loaded !== s.open) {
     return (
       <main className="note">

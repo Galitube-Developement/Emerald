@@ -5,7 +5,7 @@
 //! a token, until the link is removed (`DELETE /shares/<id>`). Notes are shown as a web page;
 //! other files are sent as they are. The list of links lives in `.emerald/shares.json` in the
 //! server folder, which the file API can't read or write because its name starts with a dot.
-use super::{atomic, bad, check, ErrResp, Scope, Vault};
+use super::{access, atomic, bad, ErrResp, Scope, Vault};
 use axum::{
     extract::{Path as UrlPath, Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
@@ -65,7 +65,7 @@ pub(crate) struct Name {
 }
 /// Make (or return the existing) link for a file the server has.
 fn share_in(v: &Vault, h: &HeaderMap, s: Scope, q: Name) -> Result<Json<Link>, ErrResp> {
-    check(v, h)?;
+    access::check_vault(v, h, &s)?;
     let _g = v.lock.lock().unwrap();
     s.key()?;
     if !s.file(v, &q.name)?.is_file() {
@@ -90,17 +90,20 @@ pub(crate) async fn share_main(State(v): State<Vault>, h: HeaderMap, Query(q): Q
 pub(crate) async fn share_named(State(v): State<Vault>, h: HeaderMap, UrlPath(n): UrlPath<String>, Query(q): Query<Name>) -> Result<Json<Link>, ErrResp> {
     share_in(&v, &h, Scope::Named(n), q)
 }
-/// `GET /shares`: every share link on the server.
+/// `GET /shares`: the share links of every vault the token opens.
 pub(crate) async fn list(State(v): State<Vault>, h: HeaderMap) -> Result<Json<Vec<Link>>, ErrResp> {
-    check(&v, &h)?;
+    let who = access::who(&v, &h)?;
     let _g = v.lock.lock().unwrap();
-    Ok(Json(load(&v.root).into_iter().map(|(id, s)| Link { id, vault: s.vault, name: s.name }).collect()))
+    Ok(Json(load(&v.root).into_iter().filter(|(_, s)| who.opens(s.vault.as_deref().unwrap_or(""))).map(|(id, s)| Link { id, vault: s.vault, name: s.name }).collect()))
 }
 /// `DELETE /shares/{id}`: the link stops working. Removing one that is gone is fine.
 pub(crate) async fn remove(State(v): State<Vault>, h: HeaderMap, UrlPath(id): UrlPath<String>) -> Result<StatusCode, ErrResp> {
-    check(&v, &h)?;
+    let who = access::who(&v, &h)?;
     let _g = v.lock.lock().unwrap();
     let mut all = load(&v.root);
+    if all.get(&id).is_some_and(|s| !who.opens(s.vault.as_deref().unwrap_or(""))) {
+        return Err((StatusCode::FORBIDDEN, "This vault isn't shared with you".into()));
+    }
     if all.remove(&id).is_some() {
         save(&v.root, &all)?;
     }

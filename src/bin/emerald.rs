@@ -1916,6 +1916,28 @@ struct HostPrefs {
     token: String,
     port: u16,
 }
+/// "Share vaults with someone else" on the Devices page.
+#[derive(Default)]
+struct People {
+    name: String,
+    /// The server's vaults (`""` is its main vault), and whether the new code opens them.
+    vaults: Vec<(String, bool)>,
+    guests: Vec<emerald::access::Guest>,
+    /// The server and vault folder the lists were read for.
+    loaded: Option<(String, PathBuf)>,
+    rx: Option<mpsc::Receiver<Result<PeopleLists>>>,
+    problem: Option<String>,
+}
+/// The server's named vaults, and who has access to some of them.
+type PeopleLists = (Vec<String>, Vec<emerald::access::Guest>);
+/// A server vault's name as people read it.
+fn server_vault_label(name: &str) -> &str {
+    if name.is_empty() {
+        "Main vault"
+    } else {
+        name
+    }
+}
 /// The running built-in server, shared by every vault opened in this window.
 static HOST: std::sync::Mutex<Option<(emerald::Vault, u16)>> = std::sync::Mutex::new(None);
 /// Start serving `h.folder` on every network interface, unless it already runs.
@@ -2514,6 +2536,9 @@ struct Notebook {
     /// A pairing code this device made for another one, and when.
     issued: Option<(String, Instant)>,
     issue_rx: Option<mpsc::Receiver<Result<String>>>,
+    /// The vaults the shown code opens, when it is for someone else.
+    issued_vaults: Option<Vec<String>>,
+    people: People,
     /// The QR code drawn for the current pairing link, and the link it shows.
     qr: Option<(String, egui::TextureHandle)>,
     /// For each changed part in the conflict view: 0 other computer, 1 this one, 2 both.
@@ -2666,6 +2691,8 @@ impl Notebook {
             pair_rx: None,
             issued: None,
             issue_rx: None,
+            issued_vaults: None,
+            people: People::default(),
             qr: None,
             merge_picks: Vec::new(),
             gpos: BTreeMap::new(),
@@ -6773,11 +6800,128 @@ impl Notebook {
                 ui.label(egui::RichText::new(hint).small().color(p.muted));
             });
         }
-        self.issued_box(ui);
+        if self.issued_vaults.is_none() {
+            self.issued_box(ui);
+        }
+        if can_issue {
+            ui.add_space(14.);
+            self.people_section(ui);
+        }
         ui.add_space(14.);
         ui.label(egui::RichText::new("This computer is the server").strong());
         ui.add_space(4.);
         self.host_section(ui, result);
+    }
+
+    /// Give someone else a code for only some of the server's vaults, and end their access.
+    fn people_section(&mut self, ui: &mut egui::Ui) {
+        let Some(c) = sync::connection(&self.vault) else { return };
+        let p = pal();
+        ui.label(egui::RichText::new("Share vaults with someone else").strong());
+        ui.label(muted("They can read and edit the vaults you tick, and see no others. \"Add another device\" above is for your own devices: it opens every vault on the server."));
+        ui.add_space(6.);
+        let key = (c.server.clone(), self.vault.root.clone());
+        if self.people.loaded.as_ref() != Some(&key) {
+            self.people = People { loaded: Some(key), ..People::default() };
+            self.load_people(&c, None);
+        }
+        if let Some(rx) = &self.people.rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.people.rx = None;
+                    match r {
+                        Ok((names, guests)) => {
+                            let on: Vec<String> = self.people.vaults.iter().filter(|(_, on)| *on).map(|(n, _)| n.clone()).collect();
+                            self.people.vaults = names.into_iter().chain([String::new()]).map(|n| (n.clone(), on.contains(&n))).collect();
+                            self.people.guests = guests;
+                            self.people.problem = None;
+                        }
+                        Err(e) => self.people.problem = Some(friendly(&e)),
+                    }
+                }
+                Err(_) => {
+                    ui.label(muted("Asking the server…"));
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+            }
+        }
+        if let Some(why) = self.people.problem.clone() {
+            ui.label(egui::RichText::new(why).color(p.amber));
+            if ui.small_button("Try again").clicked() {
+                self.load_people(&c, None);
+            }
+            return;
+        }
+        if self.people.vaults.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for (name, on) in &mut self.people.vaults {
+            changed |= ui.checkbox(on, server_vault_label(name)).changed();
+        }
+        // The code on screen no longer matches the ticks.
+        if changed && self.issued_vaults.take().is_some() {
+            self.issued = None;
+            self.issue_rx = None;
+        }
+        ui.add_space(4.);
+        let picked: Vec<String> = self.people.vaults.iter().filter(|(_, on)| *on).map(|(n, _)| n.clone()).collect();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.people.name).hint_text(muted("Their name, for your list")).desired_width(200.));
+            if ui.add_enabled(!picked.is_empty(), egui::Button::new("Make a code")).on_disabled_hover_text("Tick at least one vault").clicked() {
+                let name = self.people.name.trim().to_owned();
+                let (tx, rx) = mpsc::channel();
+                self.issued = None;
+                self.issue_rx = Some(rx);
+                self.issued_vaults = Some(picked.clone());
+                let c = c.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(sync::issue_guest(&c, &name, &picked));
+                });
+            }
+        });
+        if self.issued_vaults.is_some() {
+            self.issued_box(ui);
+        }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.label(muted(if self.people.guests.is_empty() { "Nobody else has access yet." } else { "Who has access" }));
+            if ui.small_button("Refresh").on_hover_text("People appear here once they have used their code").clicked() {
+                self.load_people(&c, None);
+            }
+        });
+        let mut end = None;
+        for g in &self.people.guests {
+            ui.horizontal(|ui| {
+                let vaults: Vec<&str> = g.vaults.iter().map(|v| server_vault_label(v)).collect();
+                let who = if g.name.is_empty() { "No name" } else { &g.name };
+                if ui.small_button("End access").on_hover_text("Their devices stop syncing at once. Notes they already have stay with them.").clicked() {
+                    end = Some(g.id.clone());
+                }
+                ui.add(egui::Label::new(format!("{who}: {}", vaults.join(", "))).truncate());
+            });
+        }
+        if end.is_some() {
+            self.load_people(&c, end);
+        }
+    }
+    /// Read the server's vaults and who has access, after ending one person's access if asked.
+    fn load_people(&mut self, c: &sync::Connection, end: Option<String>) {
+        let (tx, rx) = mpsc::channel();
+        self.people.rx = Some(rx);
+        self.people.problem = None;
+        let c = c.clone();
+        std::thread::spawn(move || {
+            let r = (|| {
+                if let Some(id) = end {
+                    sync::remove_guest(&c, &id)?;
+                }
+                // Asked first: only the owner may, and an older server says so here.
+                let guests = sync::guests(&c)?;
+                Ok((sync::vaults(&c.server, &c.token)?, guests))
+            })();
+            let _ = tx.send(r);
+        });
     }
 
     /// A muted sentence ending in a "Devices" link to that page.
@@ -6948,6 +7092,9 @@ impl Notebook {
     /// Make a pairing code for another device: from the built-in server directly, or by
     /// asking the server this vault syncs with.
     fn issue_code(&mut self) {
+        self.issued = None;
+        self.issue_rx = None;
+        self.issued_vaults = None;
         if let Some((state, _)) = HOST.lock().unwrap().as_ref() {
             if sync::current(&self.vault).is_some_and(|(srv, _, _)| srv.starts_with("http://127.0.0.1:")) {
                 self.issued = Some((state.pairing.issue(), Instant::now()));
@@ -6989,6 +7136,12 @@ impl Notebook {
             return;
         }
         let (server, vault) = sync::current(&self.vault).map(|c| (c.0, c.1)).unwrap_or_default();
+        // For someone else, the link names their vault, never the one open here.
+        let vault = match self.issued_vaults.as_deref() {
+            None => vault,
+            Some([only]) if !only.is_empty() => Some(only.clone()),
+            Some(_) => None,
+        };
         let local = server.starts_with("http://127.0.0.1:") || server.starts_with("http://localhost:");
         let address = match (local, lan_address()) {
             (true, Some(ip)) => format!("http://{ip}:{}", server.rsplit(':').next().unwrap_or("7878")),
@@ -9237,6 +9390,8 @@ fn friendly(e: &anyhow::Error) -> String {
         "The token must be at least 32 characters. Copy the EMERALD_TOKEN value the server was started with.".into()
     } else if m.contains("401") {
         "The server rejected the token. Check it matches EMERALD_TOKEN on the server.".into()
+    } else if m.contains("403 Forbidden") {
+        "This vault isn't shared with you. Ask the owner of the server for access.".into()
     } else if m.contains("relative URL") || m.contains("invalid") && m.contains("URL") {
         "That doesn't look like an address. Start with https:// or http://127.0.0.1:7878.".into()
     } else if m.contains("connect") || m.contains("timed out") || m.contains("dns") {

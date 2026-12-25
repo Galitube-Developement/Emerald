@@ -31,6 +31,7 @@ export function installMock() {
   // ?fresh starts without a vault, to see the first-start screen.
   let fresh = new URLSearchParams(location.search).has("fresh");
   let synced = !fresh;
+  let guests = [{ id: "1", name: "Anna", vaults: ["Team"] }];
   let cancelScan = () => {};
   let channel = "Nightly";
   mockIPC((cmd, args) => {
@@ -130,6 +131,15 @@ export function installMock() {
         return { vault: "Notes", message: "Connected. 5 notes uploaded", sent: 5, received: 0, conflicts: 0, receivedFiles: [], skipped: [] };
       case "sync_disconnect":
         synced = false;
+        return null;
+      case "sync_issue_code":
+      case "sync_issue_guest":
+        console.log("pairing code for", args);
+        return "K7QM-9XAT";
+      case "sync_people":
+        return { vaults: ["Notes", "Team"], guests: guests };
+      case "sync_remove_guest":
+        guests = guests.filter((g) => g.id !== a.id);
         return null;
       case "plugin:event|listen":
         return 1;
